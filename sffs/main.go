@@ -1592,11 +1592,11 @@ func callerComm(ctx context.Context) string {
 	if !ok {
 		return "?"
 	}
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", caller.Pid))
+	comm, err := procComm(caller.Pid)
 	if err != nil {
 		return fmt.Sprintf("pid %d", caller.Pid)
 	}
-	return strings.TrimSpace(string(b))
+	return comm
 }
 
 func (f *fileNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
@@ -1795,6 +1795,7 @@ func main() {
 			// un autre UID dans Docker). Pour un utilisateur non root, demande user_allow_other
 			// dans /etc/fuse.conf.
 			AllowOther: os.Getenv("SFFS_ALLOW_OTHER") == "1",
+			Options:    platformMountOptions(),
 		},
 		EntryTimeout: &sec,
 		AttrTimeout:  &sec,
