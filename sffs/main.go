@@ -1566,7 +1566,7 @@ func (f *fileNode) remote(ctx context.Context, ref bool) *remoteFile {
 		func(total int64) {
 			if uint64(total) != v.size {
 				v.size = uint64(total)
-				f.NotifyContent(0, 0)
+				notifyContent(f)
 			}
 			v.sizeExact = true
 		},
