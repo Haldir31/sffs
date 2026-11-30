@@ -1326,7 +1326,7 @@ func (f *fileNode) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.
 func (f *fileNode) learnSize(ctx context.Context, tail bool) {
 	cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	rf := f.remote(false)
+	rf := f.remote(cctx, false)
 	if err := rf.prefetch(cctx, tail); err != nil {
 		log.Printf("taille %s : %v", f.v.id, redactErr(err))
 		return
@@ -1337,8 +1337,12 @@ func (f *fileNode) learnSize(ctx context.Context, tail bool) {
 var errSourceChanged = errors.New("source servie remplacée pendant la lecture")
 
 // remote renvoie le fichier distant (blocs partagés) de la source actuellement servie.
-func (f *fileNode) remote(ref bool) *remoteFile {
+func (f *fileNode) remote(ctx context.Context, ref bool) *remoteFile {
 	v, st := f.v, f.st
+	// La liste des sources en cache décide d'une éventuelle remplaçante : la consulter avant de
+	// figer la source, sinon le premier armement fige l'originale et toutes les lectures
+	// échouent ensuite (« source servie remplacée »).
+	st.res.cached(ctx, v)
 	src := st.res.servedHash(v)
 	return st.files.get(v.id, src,
 		func() int64 { return int64(v.size) },
@@ -1396,7 +1400,7 @@ func (f *fileNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint3
 		return nil, 0, syscall.EACCES
 	}
 	stats.noteOpen(f.v.id, comm, callerPID(ctx), f.v.size)
-	return &handle{st: f.st, v: f.v, rf: f.remote(true), last: -1}, fuse.FOPEN_DIRECT_IO, 0
+	return &handle{st: f.st, v: f.v, rf: f.remote(ctx, true), last: -1}, fuse.FOPEN_DIRECT_IO, 0
 }
 
 type handle struct {
@@ -1554,6 +1558,10 @@ func main() {
 			SyncRead:     true, // lectures dans l'ordre : un seul flux HTTP par ouverture
 			MaxReadAhead: 1 << 20,
 			MaxWrite:     1 << 20,
+			// Les lectures sont servies depuis la mémoire (ReadResultData) : le splice n'apporte
+			// rien et échoue sur les lectures de 1 Mio (« trySplice … max pipe size »), une ligne
+			// de journal par lecture.
+			DisableSplice: true,
 			// SFFS_ALLOW_OTHER=1 : fichiers lisibles par les autres utilisateurs (ex. Silo lancé sous
 			// un autre UID dans Docker). Pour un utilisateur non root, demande user_allow_other
 			// dans /etc/fuse.conf.
