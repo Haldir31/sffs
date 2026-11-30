@@ -1,4 +1,4 @@
-From 54e60854d624923e4fcc29aed6e2bbc3783e0bd9 Mon Sep 17 00:00:00 2001
+From dc97f5ce2789ac38c98cae5bd9ad4681a90deb41 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Mon, 26 Oct 2026 12:40:33 +0000
 Subject: [PATCH 01/10] =?UTF-8?q?sffs=20:=20reconna=C3=AEtre=20les=20fichi?=
@@ -26,10 +26,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 internal/sfvirtual/sfvirtual.go
 
 diff --git a/internal/api/handlers/playback.go b/internal/api/handlers/playback.go
-index 2e37b8bb2..0706db0d4 100644
+index b6407771f..25c89f089 100644
 --- a/internal/api/handlers/playback.go
 +++ b/internal/api/handlers/playback.go
-@@ -39,6 +39,7 @@ import (
+@@ -40,6 +40,7 @@ import (
  	"github.com/Silo-Server/silo-server/internal/settingscontract"
  	"github.com/Silo-Server/silo-server/internal/settingskeys"
  	"github.com/Silo-Server/silo-server/internal/settingsresolve"
@@ -37,7 +37,7 @@ index 2e37b8bb2..0706db0d4 100644
  	"github.com/Silo-Server/silo-server/internal/streamtelemetry"
  	"github.com/Silo-Server/silo-server/internal/streamtoken"
  	"github.com/Silo-Server/silo-server/internal/subtitles"
-@@ -561,6 +562,8 @@ func (h *PlaybackHandler) ensurePlaybackProbe(ctx context.Context, file *models.
+@@ -544,6 +545,8 @@ func (h *PlaybackHandler) ensurePlaybackProbe(ctx context.Context, file *models.
  	if h == nil || h.ProbeEnsurer == nil || file == nil {
  		return file
  	}
@@ -88,7 +88,7 @@ index b2fccfe80..78246f0af 100644
  	if err != nil {
  		if os.IsNotExist(err) {
 diff --git a/internal/scanner/scanner.go b/internal/scanner/scanner.go
-index c50f7a072..69fe25b4f 100644
+index e74f9b818..6a4f39ec0 100644
 --- a/internal/scanner/scanner.go
 +++ b/internal/scanner/scanner.go
 @@ -26,6 +26,7 @@ import (
@@ -99,7 +99,7 @@ index c50f7a072..69fe25b4f 100644
  	"github.com/Silo-Server/silo-server/internal/themesongs"
  )
  
-@@ -4417,6 +4418,10 @@ func applyProbeData(mf *models.MediaFile, probe *ProbeData, probeSource string)
+@@ -4410,6 +4411,10 @@ func applyProbeData(mf *models.MediaFile, probe *ProbeData, probeSource string)
  // gatherHints computes the OSHash for a media file.
  func (s *Scanner) gatherHints(filePath string) FileHints {
  	hints := FileHints{}
@@ -110,7 +110,7 @@ index c50f7a072..69fe25b4f 100644
  	hash, err := ComputeOSHash(filePath)
  	if err != nil {
  		slog.Warn("scanner: OSHash computation failed", "path", filePath, "error", err)
-@@ -4435,6 +4440,9 @@ const probeSourceLocal = "local"
+@@ -4428,6 +4433,9 @@ const probeSourceLocal = "local"
  // file.
  func (s *Scanner) probeFile(ctx context.Context, filePath string) (probe *ProbeData, probeSource string, rejected bool) {
  	probeSource = probeSourceLocal
@@ -313,6 +313,3 @@ index 000000000..374d79c9d
 +	}
 +	_, _ = getxattr(path, attrArm)
 +}
--- 
-2.56.1
-
