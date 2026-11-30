@@ -1,0 +1,97 @@
+From ffb8602499e554a5f274c4498a046a6cfe4cf978 Mon Sep 17 00:00:00 2001
+From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 06:23:38 +0000
+Subject: [PATCH] =?UTF-8?q?sffs=20:=20la=20t=C3=A2che=20HDR10+=20lit=20use?=
+ =?UTF-8?q?r.sf.probe=20au=20lieu=20d'ouvrir=20un=20fichier=20virtuel?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Le fichier virtuel sffs refuse toute ouverture non armée : la tâche « HDR10+
+backfill » échouait sur chacun (335 000 par jour) et recommençait au passage
+suivant. L'état HDR10+ vient désormais de l'attribut user.sf.probe, tiré de
+StreamFusion, sans ouvrir le fichier.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjz8ENRovRK1ZntjpaNw
+---
+ internal/scanner/hdr10plus_backfill.go  | 11 ++++++++++-
+ internal/scanner/sffs_hdr10plus.go      | 23 +++++++++++++++++++++++
+ internal/scanner/sffs_hdr10plus_test.go | 13 +++++++++++++
+ 3 files changed, 46 insertions(+), 1 deletion(-)
+ create mode 100644 internal/scanner/sffs_hdr10plus.go
+ create mode 100644 internal/scanner/sffs_hdr10plus_test.go
+
+diff --git a/internal/scanner/hdr10plus_backfill.go b/internal/scanner/hdr10plus_backfill.go
+index 69348c205..623792bc6 100644
+--- a/internal/scanner/hdr10plus_backfill.go
++++ b/internal/scanner/hdr10plus_backfill.go
+@@ -289,7 +289,16 @@ func (b *HDR10PlusBackfiller) backfillFile(ctx context.Context, c hdr10PlusCandi
+ 	if err := ctx.Err(); err != nil {
+ 		return 0, err
+ 	}
+-	frame, err := b.readFrame(ctx, b.ffprobePath, c.path, hdr10PlusPrimaryVideoStream)
++	var frame firstVideoFrame
++	var err error
++	if sf, probed, isSF := sffsFirstFrame(c.path); isSF { // sffs : pas d'ouverture du fichier
++		if !probed {
++			return hdr10PlusOutcomeUnreadable, nil
++		}
++		frame = sf
++	} else {
++		frame, err = b.readFrame(ctx, b.ffprobePath, c.path, hdr10PlusPrimaryVideoStream)
++	}
+ 	if ctxErr := ctx.Err(); ctxErr != nil {
+ 		return 0, ctxErr
+ 	}
+diff --git a/internal/scanner/sffs_hdr10plus.go b/internal/scanner/sffs_hdr10plus.go
+new file mode 100644
+index 000000000..e7509066d
+--- /dev/null
++++ b/internal/scanner/sffs_hdr10plus.go
+@@ -0,0 +1,23 @@
++package scanner
++
++import "github.com/Silo-Server/silo-server/internal/sfvirtual"
++
++// sffsFirstFrame remplace, pour un fichier virtuel sffs, la lecture de la première image par la
++// tâche HDR10+ : sffs refuse toute ouverture non armée (la tâche échouait sur chaque fichier,
++// chaque jour, et recommençait). L'état HDR10+ vient de l'attribut user.sf.probe, tiré de
++// StreamFusion ; la plage de couleurs des releases vidéo est la plage limitée (tv).
++// ok est faux hors de sffs ; probed est faux pour un fichier sffs sans attribut lisible.
++func sffsFirstFrame(path string) (frame firstVideoFrame, probed, ok bool) {
++	if !sfvirtual.Under(path) {
++		return firstVideoFrame{}, false, false
++	}
++	info, found := sfvirtual.Probe(path)
++	if !found {
++		return firstVideoFrame{}, false, true
++	}
++	frame.ColorRange = "tv"
++	if info.HDR10Plus {
++		frame.SideData = []ffprobeSideData{{SideDataType: "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"}}
++	}
++	return frame, true, true
++}
+diff --git a/internal/scanner/sffs_hdr10plus_test.go b/internal/scanner/sffs_hdr10plus_test.go
+new file mode 100644
+index 000000000..f39794e48
+--- /dev/null
++++ b/internal/scanner/sffs_hdr10plus_test.go
+@@ -0,0 +1,13 @@
++package scanner
++
++import "testing"
++
++func TestSffsFirstFrameOutsideRoot(t *testing.T) {
++	t.Setenv("SILO_SF_ROOT", "/mnt/sffs")
++	if _, _, ok := sffsFirstFrame("/media/films/a.mkv"); ok {
++		t.Fatal("un fichier hors de sffs doit être lu par ffprobe")
++	}
++	if _, probed, ok := sffsFirstFrame("/mnt/sffs/films/absent.mkv"); !ok || probed {
++		t.Fatalf("fichier sffs sans attribut : ok=%v probed=%v, attendu ok sans probe", ok, probed)
++	}
++}
+-- 
+2.56.1
+

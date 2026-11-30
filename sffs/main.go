@@ -819,7 +819,7 @@ func (r *resolver) playbackURL(v *version) string {
 // fait passer les téléchargements : AllDebrid refuse (503) les adresses de datacenter, et le lien
 // doit être lu depuis la même sortie que celle qui l'a débloqué (StreamFusion via WARP).
 func dataTransport() *http.Transport {
-	t := &http.Transport{MaxIdleConnsPerHost: 8, ResponseHeaderTimeout: 60 * time.Second}
+	t := &http.Transport{MaxIdleConnsPerHost: 16, MaxConnsPerHost: 32, ResponseHeaderTimeout: 60 * time.Second}
 	if p := os.Getenv("SFFS_DEBRID_PROXY"); p != "" {
 		u, err := url.Parse(p)
 		if err != nil || u.Host == "" {
@@ -862,7 +862,7 @@ func (r *resolver) resolve(ctx context.Context, v *version, fresh bool) (string,
 	req.Header.Set("Range", "bytes=0-0")
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("streamfusion: %w", err)
+		return "", fmt.Errorf("streamfusion: %w", redactErr(err))
 	}
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 	resp.Body.Close()
@@ -908,6 +908,7 @@ type state struct {
 	res   *resolver
 	data  *http.Client
 	silo  *siloNotifier // sessions de Silo (application qui lit), nil avant le montage
+	files *streamFiles  // blocs lus chez le débrideur, partagés entre ouvertures (stream.go)
 	mu    sync.Mutex
 	armed map[string]time.Time
 }
@@ -1263,7 +1264,7 @@ func (f *fileNode) Getxattr(ctx context.Context, attr string, dest []byte) (uint
 		if f.st.res.cached(ctx, f.v) {
 			val = []byte("1")
 			if f.st.res.substituted(f.v) && !f.v.sizeExact {
-				f.learnSize(ctx)
+				f.learnSize(ctx, false)
 			}
 		} else {
 			log.Printf("pas en cache : %s %q", f.v.id, f.v.name)
@@ -1273,7 +1274,7 @@ func (f *fileNode) Getxattr(ctx context.Context, attr string, dest []byte) (uint
 			return 0, syscall.ENODATA
 		}
 		if f.st.res.substituted(f.v) && !f.v.sizeExact {
-			f.learnSize(ctx)
+			f.learnSize(ctx, false)
 		}
 		val = []byte(f.st.res.servedHash(f.v))
 	case "user.sf.armed": // consultation sans effet
@@ -1288,9 +1289,8 @@ func (f *fileNode) Getxattr(ctx context.Context, attr string, dest []byte) (uint
 			stats.playStart(f.v.id, f.Path(nil), comm)
 			go f.st.silo.identifyClient(f.v.id, f.v, f.Path(nil), time.Now())
 			f.st.arm(f.v.id)
-			if !f.v.sizeExact {
-				f.learnSize(ctx)
-			}
+			// En-tête (taille réelle) puis fin du fichier : l'analyse qui suit les trouve en mémoire.
+			f.learnSize(ctx, true)
 		}
 		f.st.arm(f.v.id)
 		val = []byte("1")
@@ -1321,39 +1321,42 @@ func (f *fileNode) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.
 }
 
 // learnSize remplace la taille estimée d'un épisode de pack par la taille réelle annoncée par le
-// débrideur, et invalide les attributs du noyau avant que la lecture ne commence.
-func (f *fileNode) learnSize(ctx context.Context) {
+// débrideur (Content-Range de la première requête) ; tail demande aussi la fin du fichier (index
+// du conteneur), lue juste après par l'analyse de la lecture.
+func (f *fileNode) learnSize(ctx context.Context, tail bool) {
 	cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	u, err := f.st.res.resolve(cctx, f.v, false)
-	if err != nil {
-		log.Printf("taille %s : %v", f.v.id, err)
+	rf := f.remote(false)
+	if err := rf.prefetch(cctx, tail); err != nil {
+		log.Printf("taille %s : %v", f.v.id, redactErr(err))
 		return
-	}
-	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, u, nil)
-	req.Header.Set("Range", "bytes=0-0")
-	resp, err := f.st.data.Do(req)
-	if err != nil {
-		log.Printf("taille %s : %v", f.v.id, err)
-		return
-	}
-	resp.Body.Close()
-	cr := resp.Header.Get("Content-Range") // bytes 0-0/<total>
-	i := strings.LastIndexByte(cr, '/')
-	if resp.StatusCode != http.StatusPartialContent || i < 0 {
-		log.Printf("taille %s : statut %d, pas de Content-Range", f.v.id, resp.StatusCode)
-		return
-	}
-	total, err := strconv.ParseUint(cr[i+1:], 10, 64)
-	if err != nil || total == 0 {
-		return
-	}
-	if total != f.v.size {
-		log.Printf("taille %s : %d estimés -> %d réels", f.v.id, f.v.size, total)
-		f.v.size = total
-		f.NotifyContent(0, 0)
 	}
 	f.v.sizeExact = true
+}
+
+var errSourceChanged = errors.New("source servie remplacée pendant la lecture")
+
+// remote renvoie le fichier distant (blocs partagés) de la source actuellement servie.
+func (f *fileNode) remote(ref bool) *remoteFile {
+	v, st := f.v, f.st
+	src := st.res.servedHash(v)
+	return st.files.get(v.id, src,
+		func() int64 { return int64(v.size) },
+		func(total int64) {
+			if uint64(total) != v.size {
+				v.size = uint64(total)
+				f.NotifyContent(0, 0)
+			}
+			v.sizeExact = true
+		},
+		func(ctx context.Context, fresh bool) (string, error) {
+			// Une autre source a d'autres octets : jamais dans les blocs de celle-ci.
+			if st.res.servedHash(v) != src {
+				return "", errSourceChanged
+			}
+			return st.res.resolve(ctx, v, fresh)
+		},
+		ref)
 }
 
 func callerPID(ctx context.Context) int {
@@ -1381,7 +1384,9 @@ func (f *fileNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint3
 	}
 	comm := callerComm(ctx)
 	if !f.st.isArmed(f.v.id) {
-		log.Printf("refus open %s %q par %s : non armé", f.v.id, f.v.name, comm)
+		if refusals.first(f.v.id) {
+			log.Printf("refus open %s %q par %s : non armé (suivants tus pendant 1 h)", f.v.id, f.v.name, comm)
+		}
 		stats.noteOpenRefused(f.v.name, comm, "ouverture sans armement")
 		return nil, 0, syscall.EACCES
 	}
@@ -1391,15 +1396,18 @@ func (f *fileNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint3
 		return nil, 0, syscall.EACCES
 	}
 	stats.noteOpen(f.v.id, comm, callerPID(ctx), f.v.size)
-	return &handle{st: f.st, v: f.v}, fuse.FOPEN_DIRECT_IO, 0
+	return &handle{st: f.st, v: f.v, rf: f.remote(true), last: -1}, fuse.FOPEN_DIRECT_IO, 0
 }
 
 type handle struct {
-	st   *state
-	v    *version
-	mu   sync.Mutex
-	body io.ReadCloser
-	pos  int64
+	st *state
+	v  *version
+	rf *remoteFile
+	mu sync.Mutex
+	// last : dernier bloc lu par cette ouverture (-1 avant la première lecture) ; une lecture
+	// qui le suit déclenche la lecture anticipée, un saut non.
+	last     int64
+	released bool
 }
 
 var (
@@ -1410,81 +1418,36 @@ var (
 func (h *handle) Release(ctx context.Context) syscall.Errno {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.body != nil {
-		h.body.Close()
-		h.body = nil
+	if !h.released {
+		h.released = true
+		h.st.files.release(h.rf)
 	}
 	return 0
 }
 
-// openAt ouvre le flux du débrideur à partir de off. Un lien expiré est renégocié une fois.
-func (h *handle) openAt(ctx context.Context, off int64) error {
-	if h.body != nil {
-		h.body.Close()
-		h.body = nil
-	}
-	for attempt := 0; attempt < 2; attempt++ {
-		u, err := h.st.res.resolve(ctx, h.v, attempt > 0)
-		if err != nil {
-			return err
-		}
-		// Contexte de fond : le flux survit à la requête FUSE qui l'a ouvert.
-		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, u, nil)
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", off))
-		req.Header.Set("User-Agent", "Mozilla/5.0")
-		resp, err := h.st.data.Do(req)
-		if err != nil {
-			if attempt == 0 {
-				continue
-			}
-			return err
-		}
-		if resp.StatusCode == http.StatusPartialContent || (resp.StatusCode == http.StatusOK && off == 0) {
-			h.body, h.pos = resp.Body, off
-			return nil
-		}
-		resp.Body.Close()
-		log.Printf("flux %s offset %d : statut %d%s", h.v.id, off, resp.StatusCode, map[bool]string{true: ", renégociation", false: ""}[attempt == 0])
-	}
-	return fmt.Errorf("flux indisponible")
-}
-
+// Read lit dans les blocs partagés du fichier ; aucun verrou n'est tenu pendant l'attente
+// réseau (une fermeture n'attend jamais un flux bloqué).
 func (h *handle) Read(ctx context.Context, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
+	first := off / blockSize
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	size := int64(h.v.size)
-	if off >= size {
-		return fuse.ReadResultData(nil), 0
-	}
-	want := int64(len(dest))
-	if off+want > size {
-		want = size - off
-	}
+	sequential := h.last >= 0 && first >= h.last && first <= h.last+2
+	h.mu.Unlock()
 	t0 := time.Now()
-	for attempt := 0; attempt < 2; attempt++ {
-		if h.body == nil || off != h.pos {
-			if err := h.openAt(ctx, off); err != nil {
-				log.Printf("lecture %s offset %d : %v", h.v.id, off, err)
-				stats.noteReadError(h.v.id, err)
-				return nil, syscall.EIO
-			}
-		}
-		n, err := io.ReadFull(h.body, dest[:want])
-		h.pos += int64(n)
-		if n > 0 {
-			stats.noteRead(h.v.id, n, off+int64(n), time.Since(t0))
-		}
-		if err == nil || (n > 0 && (errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF))) {
-			return fuse.ReadResultData(dest[:n]), 0
-		}
-		// Flux coupé : on rouvre à la position courante.
-		h.body.Close()
-		h.body = nil
-		if n > 0 {
-			return fuse.ReadResultData(dest[:n]), 0
-		}
+	n, err := h.rf.readAt(ctx, dest, off, sequential)
+	if n > 0 {
+		h.mu.Lock()
+		h.last = (off + int64(n) - 1) / blockSize
+		h.mu.Unlock()
+		stats.noteRead(h.v.id, n, off+int64(n), time.Since(t0))
 	}
-	return nil, syscall.EIO
+	if err != nil && !errors.Is(err, io.EOF) && n == 0 {
+		if ctx.Err() == nil {
+			log.Printf("lecture %s offset %d : %v", h.v.id, off, redactErr(err))
+			stats.noteReadError(h.v.id, err)
+		}
+		return nil, syscall.EIO
+	}
+	return fuse.ReadResultData(dest[:n]), 0
 }
 
 // ---------------------------------------------------------------- main
@@ -1572,6 +1535,7 @@ func main() {
 		data:  &http.Client{Transport: dataTransport()},
 		armed: map[string]time.Time{},
 	}
+	st.files = newStreamFiles(loadStreamTuning(), st.data)
 	root := &rootNode{st: st, movies: movies, shows: shows}
 	silo := newSiloNotifier(wc)
 	st.silo = silo

@@ -285,7 +285,7 @@ func (cc *cacheChecker) fetch(cfg config, kind, id string) (_ []streamSrc, err e
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/%s/stream/%s/%s.json", cfg.base, cfg.streamCfg, kind, id), nil)
 	resp, err := cc.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, redactErr(err) // l'URL porte la configuration de l'addon
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

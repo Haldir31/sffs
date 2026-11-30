@@ -19,6 +19,11 @@
 4. **Lecture.** Quand un client lance une lecture, Silo « arme » le fichier (`getxattr user.sf.arm`).
    sffs demande alors le lien à StreamFusion (`/playback/…`, résolu côté serveur : le client ne voit jamais
    le token AllDebrid) et transmet les octets à la volée, avec des requêtes HTTP Range.
+   Les octets passent par des blocs de 1 Mio gardés en mémoire et partagés par toutes les ouvertures du
+   fichier (ffprobe, ffmpeg, ffmpeg relancé à chaque saut) ; à l'armement, sffs lit l'en-tête (taille
+   réelle) et la fin du fichier (index MKV/MP4). Une lecture suivie est lue d'avance (`SFFS_READAHEAD_MB`,
+   plusieurs requêtes en parallèle), un saut annule l'avance devenue inutile, une réponse muette 15 s est
+   reprise, et une lecture au-delà de la vraie fin rend la fin du fichier (`stream.go`).
 5. **Protection.** Un fichier non armé, ou ouvert par un autre programme que ceux de `SFFS_ALLOW_COMM`,
    est refusé sans contacter le débrideur. Un `ls`, une vignette ou un antivirus ne déclenchent aucun téléchargement.
 6. **Substitution.** Si la version choisie n'est pas en cache chez AllDebrid, sffs la remplace par une version
@@ -91,6 +96,9 @@
 | `SFFS_COMMUNITY_CACHE` | `0` : ignorer le cache communautaire de StreamFusion (table `debrid_cache`, StreamFusion ≥ 1.13.13). Sinon : une version vue en cache récemment passe en tête de la sélection, et au lancement une version absente de la liste vérifiée par StreamFusion est jouée telle quelle au lieu d'être remplacée ; le verdict de StreamFusion prime pour ce qu'il a vérifié, et une entrée démentie à la lecture est oubliée | `1` |
 | `SFFS_COMMUNITY_MAX_AGE` | Âge maximal d'une vérification communautaire prise en compte | `168h` |
 | `SFFS_DEBRID_PROXY` | Proxy des lectures chez le débrideur, ex. `socks5://warp:1080` (le même que StreamFusion) : AllDebrid refuse les adresses de datacenter | aucun |
+| `SFFS_CACHE_MB` | Mémoire des blocs lus, tous fichiers confondus (hors en-tête et fin gardés : 20 Mio par fichier lu depuis moins de 10 min) | `512` |
+| `SFFS_READAHEAD_MB` | Lecture d'avance d'une lecture suivie | `32` |
+| `SFFS_CONNS` | Requêtes simultanées par fichier chez le débrideur (une reste libre pour un saut) | `4` |
 | `SFFS_WATCH` | Intervalle de détection des nouveautés (`0` = désactivé) | `1m` |
 | `SFFS_RELOAD` | Rechargement complet (`0` = jamais) | `24h` |
 | `SFFS_SILO_URL`, `SFFS_SILO_KEY` | API Silo pour les scans ciblés (vide = désactivé) | |
@@ -130,6 +138,7 @@ Le service de lecture est fixé sur AllDebrid (`"service":"AD"` dans `playbackUR
 | 0008 | Une version sffs hors cache est refusée avec le code `source_not_cached` et un message en français (« pas disponible chez AllDebrid pour le moment ») au lieu de `source_unreadable` (« fichier vide ou endommagé ») ; le repli sur une autre version ne change pas |
 | 0009 | Pendant un scan, une racine de série n'est mise en file de rattachement qu'au premier de ses fichiers (au lieu d'une fois par fichier, chaque appel relisant tous les fichiers de la série) ; la synchronisation de la file en fin de scan fait le reste. Indispensable avec `SFFS_ALL_VERSIONS` (séries de dizaines de milliers de versions) |
 | 0010 | Un fichier sffs inchangé (taille et date) n'est plus réécrit à chaque scan : l'absence de durée, connue seulement après la première lecture, le faisait marquer « analyse à réparer » à chaque passage, alors qu'il ne peut pas être analysé au scan. Le scan nocturne de Silo ne retraite plus les millions de versions |
+| 0011 | La tâche « HDR10+ backfill » ne lit plus la première image d'un fichier sffs (refusée faute d'armement : 335 000 échecs, et autant d'ouvertures, chaque jour) : l'état HDR10+ vient de `user.sf.probe` |
 
 Les patchs ne changent rien hors de `SILO_SF_ROOT` : les autres bibliothèques se comportent comme dans Silo officiel. Exception : 0009, correctif de performance qui s'applique à toutes les bibliothèques de séries.
 
