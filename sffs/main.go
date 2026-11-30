@@ -1433,7 +1433,7 @@ func (h *handle) Read(ctx context.Context, dest []byte, off int64) (fuse.ReadRes
 	sequential := h.last >= 0 && first >= h.last && first <= h.last+2
 	h.mu.Unlock()
 	t0 := time.Now()
-	n, err := h.rf.readAt(ctx, dest, off, sequential)
+	n, err := h.rf.readAt(ctx, dest, off, sequential, h)
 	if n > 0 {
 		h.mu.Lock()
 		h.last = (off + int64(n) - 1) / blockSize

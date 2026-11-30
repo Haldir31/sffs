@@ -102,7 +102,7 @@ func (tf *testFile) read(t *testing.T, off int64, n int, seq bool) []byte {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	p := make([]byte, n)
-	got, err := tf.f.readAt(ctx, p, off, seq)
+	got, err := tf.f.readAt(ctx, p, off, seq, tf)
 	if err != nil && err != io.EOF {
 		t.Fatalf("readAt(%d, %d) : %v", off, n, err)
 	}
@@ -255,6 +255,33 @@ func TestStreamIdleFilesDropped(t *testing.T) {
 	tf.sf.dropIdle(time.Now().Add(fileIdleTTL + time.Minute))
 	if len(tf.sf.files) != 0 {
 		t.Fatal("un fichier sans ouverture depuis fileIdleTTL doit être libéré")
+	}
+}
+
+func TestStreamTwoReadersKeepEachOthersReadAhead(t *testing.T) {
+	const size = 64 * blockSize
+	tf := newTestFile(t, size, size, testTune)
+	ctx := context.Background()
+	a, b := new(int), new(int)
+	p := make([]byte, 64<<10)
+	tf.f.readAt(ctx, p, 0, false, a)
+	tf.f.readAt(ctx, p, 64<<10, true, a) // a lit d'avance
+	tf.f.mu.Lock()
+	aRuns := tf.f.speculativeRunsLocked(a)
+	tf.f.mu.Unlock()
+	if aRuns == 0 {
+		t.Skip("lecture d'avance déjà terminée")
+	}
+	before := tf.d.requests.Load()
+	tf.f.readAt(ctx, p, 40*blockSize, false, b) // b saute ailleurs
+	got := make([]byte, 2*blockSize)
+	n, _ := tf.f.readAt(ctx, got, 2*blockSize, true, a)
+	if !bytes.Equal(got[:n], tf.d.data[2*blockSize:2*blockSize+int64(n)]) {
+		t.Fatal("lecture de a fausse après le saut de b")
+	}
+	// Le saut de b coûte sa propre requête ; la lecture de a reste servie par son avance.
+	if extra := tf.d.requests.Load() - before; extra > 2 {
+		t.Fatalf("%d requêtes après le saut de b : l'avance de a a été annulée", extra)
 	}
 }
 

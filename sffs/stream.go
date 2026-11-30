@@ -214,6 +214,7 @@ func (sf *streamFiles) stats() (files int, cachedBytes int64) {
 type run struct {
 	first, last int64 // blocs couverts
 	speculative bool
+	owner       any // ouverture dont la lecture d'avance a lancé la requête (nil sinon)
 	cancel      context.CancelFunc
 }
 
@@ -266,7 +267,7 @@ func (f *remoteFile) isPinned(idx int64) bool {
 
 // startRunLocked réserve les blocs absents à partir de first (au plus n, contigus) et lance la
 // requête qui les remplit. Renvoie false si rien n'était à demander.
-func (f *remoteFile) startRunLocked(first, n int64, speculative bool) bool {
+func (f *remoteFile) startRunLocked(first, n int64, speculative bool, owner any) bool {
 	nb := f.nblocks()
 	if first < 0 || first >= nb || f.ctx.Err() != nil {
 		return false
@@ -284,25 +285,26 @@ func (f *remoteFile) startRunLocked(first, n int64, speculative bool) bool {
 		return false
 	}
 	ctx, cancel := context.WithCancel(f.ctx)
-	r := &run{first: first, last: first + int64(len(bs)) - 1, speculative: speculative, cancel: cancel}
+	r := &run{first: first, last: first + int64(len(bs)) - 1, speculative: speculative, owner: owner, cancel: cancel}
 	f.runs[r] = true
 	go f.fetch(ctx, r, bs)
 	return true
 }
 
-// cancelSpeculativeLocked annule les lectures anticipées qui ne couvrent pas idx (saut).
-func (f *remoteFile) cancelSpeculativeLocked(idx int64) {
+// cancelSpeculativeLocked annule les lectures d'avance de owner qui ne couvrent pas idx (saut).
+// Celles d'une autre ouverture du même fichier restent : elles servent son propre lecteur.
+func (f *remoteFile) cancelSpeculativeLocked(idx int64, owner any) {
 	for r := range f.runs {
-		if r.speculative && (idx < r.first || idx > r.last+1) {
+		if r.speculative && owner != nil && r.owner == owner && (idx < r.first || idx > r.last+1) {
 			r.cancel()
 		}
 	}
 }
 
-func (f *remoteFile) speculativeRunsLocked() int {
+func (f *remoteFile) speculativeRunsLocked(owner any) int {
 	n := 0
 	for r := range f.runs {
-		if r.speculative {
+		if r.speculative && r.owner == owner {
 			n++
 		}
 	}
@@ -481,8 +483,8 @@ func contentRangeTotal(cr string) int64 {
 }
 
 // block attend le bloc idx (en lançant sa requête au besoin).
-func (f *remoteFile) block(ctx context.Context, idx int64, foreground bool) ([]byte, error) {
-	for attempt := 0; attempt < 3; attempt++ {
+func (f *remoteFile) block(ctx context.Context, idx int64, owner any) ([]byte, error) {
+	for attempt := 0; attempt < 5; attempt++ {
 		f.mu.Lock()
 		if idx >= f.nblocks() {
 			f.mu.Unlock()
@@ -490,10 +492,8 @@ func (f *remoteFile) block(ctx context.Context, idx int64, foreground bool) ([]b
 		}
 		b := f.blocks[idx]
 		if b == nil {
-			if foreground {
-				f.cancelSpeculativeLocked(idx)
-			}
-			f.startRunLocked(idx, runBlocks, false)
+			f.cancelSpeculativeLocked(idx, owner)
+			f.startRunLocked(idx, runBlocks, false, nil)
 			b = f.blocks[idx]
 		}
 		f.mu.Unlock()
@@ -514,7 +514,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, foreground bool) ([]b
 		case errors.Is(b.err, errCanceled), errors.Is(b.err, errStalled):
 			continue // requête annulée par un saut ou flux coupé : on redemande
 		default:
-			if attempt > 0 {
+			if attempt > 1 {
 				return nil, b.err
 			}
 		}
@@ -523,7 +523,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, foreground bool) ([]b
 }
 
 // readAhead garde au moins ahead blocs d'avance derrière last, en requêtes de runBlocks.
-func (f *remoteFile) readAhead(last int64) {
+func (f *remoteFile) readAhead(last int64, owner any) {
 	ahead := f.sf.tune.ahead
 	maxRuns := max(1, f.sf.tune.conns-1) // une connexion reste libre pour un saut
 	f.mu.Lock()
@@ -533,12 +533,12 @@ func (f *remoteFile) readAhead(last int64) {
 			idx++
 			continue
 		}
-		if f.speculativeRunsLocked() >= maxRuns {
+		if f.speculativeRunsLocked(owner) >= maxRuns {
 			return
 		}
 		// Toujours une requête entière : compléter la fenêtre bloc par bloc multiplierait les
 		// requêtes (les CDN limitent le nombre de requêtes, pas les octets).
-		f.startRunLocked(idx, runBlocks, true)
+		f.startRunLocked(idx, runBlocks, true, owner)
 		idx += runBlocks
 	}
 }
@@ -547,23 +547,24 @@ func (f *remoteFile) readAhead(last int64) {
 // connue) puis la fin du fichier.
 func (f *remoteFile) prefetch(ctx context.Context, tail bool) error {
 	f.mu.Lock()
-	f.startRunLocked(0, headBlocks, false)
+	f.startRunLocked(0, headBlocks, false, nil)
 	f.mu.Unlock()
-	if _, err := f.block(ctx, 0, false); err != nil && !errors.Is(err, io.EOF) {
+	if _, err := f.block(ctx, 0, nil); err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
 	if tail {
 		f.mu.Lock()
 		if n := f.nblocks(); n > headBlocks {
-			f.startRunLocked(max(headBlocks, n-tailBlocks), tailBlocks, false)
+			f.startRunLocked(max(headBlocks, n-tailBlocks), tailBlocks, false, nil)
 		}
 		f.mu.Unlock()
 	}
 	return nil
 }
 
-// readAt remplit p à partir de off ; sequential déclenche la lecture anticipée.
-func (f *remoteFile) readAt(ctx context.Context, p []byte, off int64, sequential bool) (int, error) {
+// readAt remplit p à partir de off pour l'ouverture owner ; sequential déclenche sa lecture
+// d'avance.
+func (f *remoteFile) readAt(ctx context.Context, p []byte, off int64, sequential bool, owner any) (int, error) {
 	size := f.size()
 	if off >= size {
 		return 0, io.EOF
@@ -571,11 +572,11 @@ func (f *remoteFile) readAt(ctx context.Context, p []byte, off int64, sequential
 	end := min(off+int64(len(p)), size)
 	first, last := off/blockSize, (end-1)/blockSize
 	if sequential {
-		defer f.readAhead(last)
+		defer f.readAhead(last, owner)
 	}
 	n := 0
 	for idx := first; idx <= last; idx++ {
-		data, err := f.block(ctx, idx, true)
+		data, err := f.block(ctx, idx, owner)
 		if err != nil {
 			if errors.Is(err, io.EOF) || n > 0 {
 				return n, io.EOF
