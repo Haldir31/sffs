@@ -1,7 +1,7 @@
-From a166e9827298d44689a06f0c50c01f328cb4103f Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Mon, 26 Oct 2026 13:58:19 +0000
-Subject: [PATCH 03/10] =?UTF-8?q?sffs=20:=20r=C3=A9analyser=20un=20fichier?=
+Subject: [PATCH 03/11] =?UTF-8?q?sffs=20:=20r=C3=A9analyser=20un=20fichier?=
  =?UTF-8?q?=20virtuel=20seulement=20quand=20il=20est=20arm=C3=A9=20(lectur?=
  =?UTF-8?q?e)?=
 MIME-Version: 1.0
@@ -19,7 +19,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 14 insertions(+), 3 deletions(-)
 
 diff --git a/internal/scanner/probe_repair.go b/internal/scanner/probe_repair.go
-index 412c2b8a3..9d65999b0 100644
+index 324a28316..6493c30bb 100644
 --- a/internal/scanner/probe_repair.go
 +++ b/internal/scanner/probe_repair.go
 @@ -422,9 +422,10 @@ func (e *PlaybackProbeEnsurer) ensureProbeRepair(ctx context.Context, file *mode
@@ -64,6 +64,3 @@ index 374d79c9d..d2167b9b7 100644
  // Arm autorise la lecture de path pendant quelques heures. Sans effet sur un fichier ordinaire.
  func Arm(path string) {
  	if !Under(path) {
--- 
-2.56.1
-

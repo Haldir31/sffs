@@ -1,7 +1,7 @@
-From f66168a741e19de9f212afa3a099c43648d54a87 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Mon, 26 Oct 2026 20:23:18 +0000
-Subject: [PATCH 06/10] =?UTF-8?q?sffs=20:=20analyser=20la=20source=20r?=
+Subject: [PATCH 06/11] =?UTF-8?q?sffs=20:=20analyser=20la=20source=20r?=
  =?UTF-8?q?=C3=A9ellement=20servie=20(rempla=C3=A7ante=20comprise)?=
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -21,7 +21,7 @@ Claude-Session: https://claude.ai/code/session_01AbUx511UGbcCoLk6U5BQjP
  2 files changed, 118 insertions(+)
 
 diff --git a/internal/scanner/probe_repair.go b/internal/scanner/probe_repair.go
-index 40b3abc18..ca12d9619 100644
+index a626c8c54..91cd5deaf 100644
 --- a/internal/scanner/probe_repair.go
 +++ b/internal/scanner/probe_repair.go
 @@ -3,6 +3,7 @@ package scanner
@@ -57,7 +57,7 @@ index 40b3abc18..ca12d9619 100644
  	if NeedsCriticalProbeRepair(file) && ffprobePath != "" {
  		repaired, err := e.ensureCriticalProbe(ctx, file, ffprobePath)
  		if err != nil {
-@@ -530,6 +542,85 @@ func (e *PlaybackProbeEnsurer) ensureCriticalProbe(ctx context.Context, file *mo
+@@ -534,6 +546,85 @@ func (e *PlaybackProbeEnsurer) ensureCriticalProbe(ctx context.Context, file *mo
  	}
  }
  
@@ -187,6 +187,3 @@ index daee8edf7..ebe44f4f1 100644
 +	}
 +	return ""
 +}
--- 
-2.56.1
-

@@ -1,7 +1,7 @@
-From b7a363f9d3b751d81085d232a5c4cbfeffdae33a Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Fri, 30 Oct 2026 11:32:39 +0000
-Subject: [PATCH 09/10] =?UTF-8?q?sffs=20:=20une=20racine=20de=20s=C3=A9rie?=
+Subject: [PATCH 09/11] =?UTF-8?q?sffs=20:=20une=20racine=20de=20s=C3=A9rie?=
  =?UTF-8?q?=20mise=20en=20file=20une=20seule=20fois=20par=20scan?=
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -20,10 +20,10 @@ chaque racine) ne font plus l'appel qu'au premier fichier de chaque racine.
  create mode 100644 internal/scanner/series_root_dedupe_test.go
 
 diff --git a/internal/scanner/scanner.go b/internal/scanner/scanner.go
-index 69fe25b4f..059c6c54d 100644
+index 30f3b6dc7..c74b41b78 100644
 --- a/internal/scanner/scanner.go
 +++ b/internal/scanner/scanner.go
-@@ -834,6 +834,10 @@ func (s *Scanner) scanPaths(
+@@ -825,6 +825,10 @@ func (s *Scanner) scanPaths(
  	if allowEmptyRootGuard {
  		return s.scanFolderByRoots(ctx, folder, walkRoots, reconcileRoots)
  	}
@@ -34,7 +34,7 @@ index 69fe25b4f..059c6c54d 100644
  
  	result := &ScanResult{}
  
-@@ -1208,6 +1212,10 @@ func (s *Scanner) scanFolderByRoots(
+@@ -1199,6 +1203,10 @@ func (s *Scanner) scanFolderByRoots(
  	walkRoots []string,
  	reconcileRoots []string,
  ) (*ScanResult, error) {
@@ -45,7 +45,7 @@ index 69fe25b4f..059c6c54d 100644
  	warning, err := s.scanWarningBeforeWalk(ctx, folder.ID, true)
  	if err != nil {
  		return nil, err
-@@ -3911,6 +3919,9 @@ func (s *Scanner) enqueueMetadataWork(ctx context.Context, folder *models.MediaF
+@@ -3904,6 +3912,9 @@ func (s *Scanner) enqueueMetadataWork(ctx context.Context, folder *models.MediaF
  		if strings.TrimSpace(file.ObservedRootPath) == "" {
  			return nil
  		}
@@ -237,6 +237,3 @@ index 000000000..cc1696e70
 +		}
 +	}
 +}
--- 
-2.56.1
-
