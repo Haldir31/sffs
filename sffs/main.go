@@ -1388,8 +1388,12 @@ func (f *fileNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint3
 	}
 	comm := callerComm(ctx)
 	if !f.st.isArmed(f.v.id) {
-		if refusals.first(f.v.id) {
-			log.Printf("refus open %s %q par %s : non armé (suivants tus pendant 1 h)", f.v.id, f.v.name, comm)
+		first, summary := refusals.note(f.v.id, comm, time.Now())
+		if summary != "" {
+			log.Print(summary)
+		}
+		if first {
+			log.Printf("refus open %s %q par %s : non armé (les suivants sont résumés toutes les heures)", f.v.id, f.v.name, comm)
 		}
 		stats.noteOpenRefused(f.v.name, comm, "ouverture sans armement")
 		return nil, 0, syscall.EACCES

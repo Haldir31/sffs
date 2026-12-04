@@ -303,9 +303,21 @@ func TestRedactErrDropsURL(t *testing.T) {
 	}
 }
 
-func TestRefusalLoggedOncePerHour(t *testing.T) {
-	r := &refusalLog{seen: map[string]time.Time{}}
-	if !r.first("a") || r.first("a") || !r.first("b") {
-		t.Fatal("un seul message par fichier et par heure")
+func TestRefusalSummarizedHourly(t *testing.T) {
+	r := &refusalLog{}
+	t0 := time.Unix(1_000_000, 0)
+	if first, sum := r.note("a", "ffprobe", t0); !first || sum != "" {
+		t.Fatal("la première ouverture refusée doit être écrite")
+	}
+	for i, id := range []string{"a", "b", "b", "c"} {
+		if first, sum := r.note(id, "ffprobe", t0.Add(time.Duration(i+1)*time.Minute)); first || sum != "" {
+			t.Fatal("les suivantes sont tues pendant l'heure")
+		}
+	}
+	r.note("c", "silo", t0.Add(10*time.Minute))
+	first, sum := r.note("d", "ffprobe", t0.Add(61*time.Minute))
+	want := "refus open : 6 ouvertures non armées sur 3 fichiers en 1h1m0s (ffprobe 5, silo 1)"
+	if !first || sum != want {
+		t.Fatalf("résumé %q, première %v", sum, first)
 	}
 }
