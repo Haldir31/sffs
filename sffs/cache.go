@@ -128,17 +128,21 @@ func (r *resolver) cached(ctx context.Context, v *version) bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Une remplaçante encore en cache reste servie, même si la liste rafraîchie annonce de
+	// nouveau l'original : revenir à lui en cours de lecture change la taille et les octets du
+	// fichier (le lecteur s'arrête : « byte ranges with other bytes »), et l'original avait été
+	// remplacé parce que le débrideur l'avait démenti, alors que la liste le disait en cache.
+	if v.sub != nil && e.instant[v.sub.hash] {
+		stats.playStatus(v.id, "substitution", v.sub.file, v.sub.bucket)
+		return true
+	}
 	if e.instant[v.infoHash] {
-		if v.sub != nil { // l'original est (de nouveau) en cache : on revient à lui
+		if v.sub != nil { // la remplaçante n'est plus en cache : on revient à l'original
 			v.sub = nil
 			v.size, v.sizeExact = v.origSize, v.origExact
 			delete(r.cache, v.id)
 		}
 		stats.playStatus(v.id, "cache", "", "")
-		return true
-	}
-	if v.sub != nil && e.instant[v.sub.hash] {
-		stats.playStatus(v.id, "substitution", v.sub.file, v.sub.bucket)
 		return true
 	}
 	// Pas vérifié par StreamFusion (hors de sa liste) mais vu en cache par la communauté.
