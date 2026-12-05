@@ -18,7 +18,7 @@ au scan. Le scan nocturne retraitait ainsi les 6,4 millions de versions.
  create mode 100644 internal/scanner/sffs_probe_repair_test.go
 
 diff --git a/internal/scanner/scanner.go b/internal/scanner/scanner.go
-index c74b41b78..05e670555 100644
+index 99992ff74..65d276fc2 100644
 --- a/internal/scanner/scanner.go
 +++ b/internal/scanner/scanner.go
 @@ -3185,8 +3185,11 @@ func (s *Scanner) processFile(

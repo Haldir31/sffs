@@ -68,10 +68,10 @@ index d87ee5a44..129f80c8b 100644
  		if os.IsNotExist(err) {
  			markPlaybackFileMissing(ctx, file, marker, eventsHub)
 diff --git a/internal/playback/directplay.go b/internal/playback/directplay.go
-index b2fccfe80..78246f0af 100644
+index beb483ba7..a9a469821 100644
 --- a/internal/playback/directplay.go
 +++ b/internal/playback/directplay.go
-@@ -16,6 +16,7 @@ import (
+@@ -18,6 +18,7 @@ import (
  
  	"github.com/Silo-Server/silo-server/internal/fspath"
  	"github.com/Silo-Server/silo-server/internal/httpstream"
@@ -79,7 +79,7 @@ index b2fccfe80..78246f0af 100644
  )
  
  // unknownMediaMIME is the MIME type of a file with an unknown extension.
-@@ -92,6 +93,7 @@ func ServeDirectPlay(w http.ResponseWriter, r *http.Request, filePath string) er
+@@ -95,6 +96,7 @@ func ServeDirectPlay(w http.ResponseWriter, r *http.Request, filePath string) er
  	// WriteTimeout; roll the write deadline with progress instead.
  	streamWriter := httpstream.NewRollingDeadlineWriter(w)
  	w = streamWriter
@@ -88,7 +88,7 @@ index b2fccfe80..78246f0af 100644
  	if err != nil {
  		if os.IsNotExist(err) {
 diff --git a/internal/scanner/scanner.go b/internal/scanner/scanner.go
-index e4ab49f27..30f3b6dc7 100644
+index ef3c75ff0..f1e998ca2 100644
 --- a/internal/scanner/scanner.go
 +++ b/internal/scanner/scanner.go
 @@ -26,6 +26,7 @@ import (
@@ -110,9 +110,9 @@ index e4ab49f27..30f3b6dc7 100644
  	hash, err := ComputeOSHash(filePath)
  	if err != nil {
  		slog.Warn("scanner: OSHash computation failed", "path", filePath, "error", err)
-@@ -4430,6 +4435,9 @@ const probeSourceLocal = "local"
- // file.
- func (s *Scanner) probeFile(ctx context.Context, filePath string) (probe *ProbeData, probeSource string, rejected bool) {
+@@ -4431,6 +4436,9 @@ const probeSourceLocal = "local"
+ // these bytes (probeRejectionStands); see markedProbeLimits.
+ func (s *Scanner) probeFile(ctx context.Context, filePath string, marked bool) (probe *ProbeData, probeSource string, rejected bool) {
  	probeSource = probeSourceLocal
 +	if info, ok := sfvirtual.Probe(filePath); ok {
 +		return sfProbeData(info), probeSourceSF, false

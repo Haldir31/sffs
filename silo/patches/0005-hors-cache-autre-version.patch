@@ -17,10 +17,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 38 insertions(+), 5 deletions(-)
 
 diff --git a/internal/scanner/probe_repair.go b/internal/scanner/probe_repair.go
-index 6493c30bb..a626c8c54 100644
+index a56b41301..d8cb7142a 100644
 --- a/internal/scanner/probe_repair.go
 +++ b/internal/scanner/probe_repair.go
-@@ -425,8 +425,16 @@ func (e *PlaybackProbeEnsurer) ensureProbeRepair(ctx context.Context, file *mode
+@@ -427,8 +427,16 @@ func (e *PlaybackProbeEnsurer) ensureProbeRepair(ctx context.Context, file *mode
  	// Version virtuelle StreamFusion : tant qu'elle n'est pas armée (simple consultation), pas de
  	// ffprobe, qui lirait le fichier chez le débrideur. Armée (lecture en cours), la réparation
  	// complète ce que StreamFusion ne fournit pas (durée, pistes réelles) et l'enregistre.
