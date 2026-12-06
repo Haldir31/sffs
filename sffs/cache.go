@@ -97,7 +97,7 @@ func (r *resolver) entry(v *version) *cacheEntry {
 			log.Printf("cache %s : %v", key, e.err)
 		} else {
 			log.Printf("cache %s : %d sources, %d en cache", key, len(e.srcs), len(instant))
-			known.record(key, instant)
+			known.record(key, torrentsOnly(instant))
 		}
 		return e
 	}
@@ -298,6 +298,7 @@ func (cc *cacheChecker) fetch(cfg config, kind, id string) (_ []streamSrc, err e
 	var d struct {
 		Streams []struct {
 			Name          string `json:"name"`
+			Description   string `json:"description"`
 			URL           string `json:"url"`
 			InfoHash      string `json:"infoHash"`
 			BehaviorHints struct {
@@ -312,8 +313,22 @@ func (cc *cacheChecker) fetch(cfg config, kind, id string) (_ []streamSrc, err e
 	for _, s := range d.Streams {
 		h := strings.ToLower(strings.TrimSpace(s.InfoHash))
 		u, perr := url.Parse(s.URL)
-		if h == "" || perr != nil || !strings.HasPrefix(u.Path, "/playback/") {
+		if perr != nil || !strings.HasPrefix(u.Path, "/playback/") {
 			continue
+		}
+		file := s.BehaviorHints.Filename
+		if h == "" {
+			// Fichier des Alkodiques (déjà stocké chez AllDebrid, sans torrent) : remplaçante
+			// possible, identifiée par son jeton.
+			tok, ok := alkoToken(u.Path)
+			if !ok {
+				continue
+			}
+			h = alkoPrefix + tok
+			if file == "" {
+				file, _, _ = strings.Cut(s.Description, "\n")
+				file = strings.TrimSpace(file)
+			}
 		}
 		b := "unknown"
 		if m := resInName.FindString(s.Name); m != "" {
@@ -324,8 +339,8 @@ func (cc *cacheChecker) fetch(cfg config, kind, id string) (_ []streamSrc, err e
 			instant: strings.Contains(strings.ToLower(s.Name), "instant"),
 			bucket:  b,
 			path:    u.EscapedPath(),
-			file:    s.BehaviorHints.Filename,
-			remux:   isRemux(s.Name, s.BehaviorHints.Filename),
+			file:    file,
+			remux:   isRemux(s.Name, file),
 		})
 	}
 	return out, nil
@@ -378,4 +393,28 @@ func (k *knownStore) isKnown(key, hash string) bool {
 	defer k.mu.Unlock()
 	t, ok := k.m[key][hash]
 	return ok && time.Since(time.Unix(t, 0)) < knownTTL
+}
+
+// alkoPrefix identifie une source des Alkodiques (pas un hash de torrent).
+const alkoPrefix = "alko:"
+
+// alkoToken extrait le jeton d'un lien /playback/<config>/alko/<jeton> de StreamFusion.
+func alkoToken(path string) (string, bool) {
+	parts := strings.Split(strings.TrimPrefix(path, "/playback/"), "/")
+	if len(parts) != 3 || parts[1] != "alko" || parts[2] == "" {
+		return "", false
+	}
+	return parts[2], true
+}
+
+// torrentsOnly retire les sources des Alkodiques : la mémoire des torrents en cache
+// (known) ne sert qu'à classer les versions, qui sont toutes des torrents.
+func torrentsOnly(hashes []string) []string {
+	out := hashes[:0:0]
+	for _, h := range hashes {
+		if !strings.HasPrefix(h, alkoPrefix) {
+			out = append(out, h)
+		}
+	}
+	return out
 }
