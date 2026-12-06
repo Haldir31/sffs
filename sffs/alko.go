@@ -76,9 +76,10 @@ var alkoLangs = map[string]string{"fre": "fr", "fra": "fr", "fr": "fr", "eng": "
 	"spa": "es", "es": "es", "ger": "de", "deu": "de", "de": "de", "ita": "it", "it": "it"}
 
 var (
-	reDV     = regexp.MustCompile(`(?i)\b(dv|dovi|dolby[ ._-]?vision)\b`)
-	reHDR10p = regexp.MustCompile(`(?i)hdr10(\+|plus|p)`)
-	reHDR    = regexp.MustCompile(`(?i)\bhdr`)
+	reDV       = regexp.MustCompile(`(?i)\b(dv|dovi|dolby[ ._-]?vision)\b`)
+	reHDR10p   = regexp.MustCompile(`(?i)hdr10(\+|plus|p)`)
+	reHDR      = regexp.MustCompile(`(?i)\bhdr`)
+	reChannels = regexp.MustCompile(`\b[1-7]\.[01]\b`)
 )
 
 // alkoProbe décrit le fichier d'après son analyse ffprobe (vidéo, audio, langues) et son nom
@@ -114,6 +115,36 @@ func alkoProbe(r alkoRow, ext string) (probeInfo, []string) {
 			}
 			if l := alkoLangs[strings.ToLower(s.Tags.Language)]; l != "" && !seen[l] {
 				seen[l] = true
+				langs = append(langs, l)
+			}
+		}
+	}
+	if pi.CodecVideo == "" { // pas d'analyse gardée : d'après le nom, comme pour les torrents
+		pi.CodecVideo = codecOfName(r.filename)
+		if m := resInName.FindString(r.filename); m != "" {
+			switch b := bucketOf(m, ""); b {
+			case "2160":
+				pi.Width, pi.Height = 3840, 2160
+			case "1080":
+				pi.Width, pi.Height = 1920, 1080
+			case "720":
+				pi.Width, pi.Height = 1280, 720
+			case "480":
+				pi.Width, pi.Height = 854, 480
+			}
+		}
+	}
+	if pi.CodecAudio == "" {
+		pi.CodecAudio = audioCodec(r.filename)
+	}
+	if pi.Channels == 0 {
+		if m := reChannels.FindString(r.filename); m != "" {
+			pi.Channels = channelCount(m)
+		}
+	}
+	if len(langs) == 0 {
+		for _, l := range []string{"fr", "en"} {
+			if langPatterns[l].MatchString(r.filename) {
 				langs = append(langs, l)
 			}
 		}

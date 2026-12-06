@@ -79,3 +79,11 @@ func TestSubstituteSameFileFromAlko(t *testing.T) {
 		t.Fatalf("servi %s : le même fichier des Alkodiques est attendu", r.servedHash(v))
 	}
 }
+
+// Sans analyse gardée par StreamFusion, les caractéristiques viennent du nom.
+func TestAlkoProbeFromName(t *testing.T) {
+	pi, langs := alkoProbe(alkoRow{playbackID: "x", filename: "Skyfall 2012 1080P AVC BLURAY MULTI REMUX DTS 5.1", media: "{}"}, ".mkv")
+	if pi.CodecVideo != "h264" || pi.Resolution != "1080p" || pi.CodecAudio != "dts" || pi.Channels != 6 || len(langs) != 1 || langs[0] != "fr" {
+		t.Fatalf("analyse %+v langues %v", pi, langs)
+	}
+}
