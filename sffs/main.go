@@ -368,6 +368,27 @@ func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	rows.Close()
+	// Fichiers des Alkodiques des films déjà connus (sauf ceux qu'un torrent donne déjà).
+	ids := cfg.tmdb
+	alko, err := loadAlko(ctx, conn, "movie", ids)
+	if err != nil {
+		return nil, err
+	}
+	for tmdb, rs := range alko {
+		m := byID[tmdb]
+		if m == nil {
+			continue
+		}
+		for _, r := range rs {
+			if sameFile(m.versions, r.size) {
+				continue
+			}
+			if v := alkoVersion(cfg, r, "movie"); v != nil {
+				m.versions = append(m.versions, v)
+			}
+		}
+	}
 
 	out := make([]*movie, 0, len(byID))
 	for tmdb, m := range byID {
@@ -797,6 +818,9 @@ func newResolver(cfg config) *resolver {
 
 func (r *resolver) playbackURL(v *version) string {
 	var season, episode any
+	if isAlko(v) { // fichier des Alkodiques : lien de StreamFusion avec la config des listes
+		return r.cfg.base + "/playback/" + r.cfg.streamCfg + "/alko/" + strings.TrimPrefix(v.infoHash, alkoPrefix)
+	}
 	typ := "movie"
 	if v.mediaType == "series" {
 		typ, season, episode = "series", fmt.Sprintf("S%02d", v.season), fmt.Sprintf("E%02d", v.episode)

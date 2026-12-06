@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // Les fichiers des Alkodiques (sans infoHash) sont gardés comme remplaçantes possibles.
@@ -26,5 +28,54 @@ func TestFetchKeepsAlkoSources(t *testing.T) {
 	}
 	if got := torrentsOnly([]string{"abcdef", a.hash}); len(got) != 1 || got[0] != "abcdef" {
 		t.Fatalf("known %v", got)
+	}
+}
+
+func TestAlkoVersion(t *testing.T) {
+	r := alkoRow{playbackID: "0c9ad62f-df66-48f5-8b5c-0d7f12378484", tmdb: 480530, size: 11198867551,
+		filename: "Creed.II.2018.MULTi.VFF.2160p.DV.BluRay.4KLight.TrueHD.Atmos.7.1.x265.mkv",
+		media: `{"streams":[{"codec_name":"hevc","codec_type":"video","width":3840,"height":1608},
+{"codec_name":"eac3","codec_type":"audio","channels":6,"tags":{"language":"fre"}},
+{"codec_name":"truehd","codec_type":"audio","channels":8,"tags":{"language":"eng"}}]}`}
+	cfg := config{langs: []string{"fr"}, remux: true, light: true}
+	v := alkoVersion(cfg, r, "movie")
+	if v == nil {
+		t.Fatal("version écartée")
+	}
+	if v.infoHash != "alko:0c9ad62f-df66-48f5-8b5c-0d7f12378484" || v.bucket != "2160" || v.langScore != 0 || !v.available || !v.sizeExact {
+		t.Fatalf("version %+v", v)
+	}
+	if v.name != "Creed.II.2018.MULTi.VFF.2160p.DV.BluRay.4KLight.TrueHD.Atmos.7.1.x265 [alko0c9a].mkv" {
+		t.Fatalf("nom %q", v.name)
+	}
+	pi, _ := alkoProbe(r, ".mkv")
+	if pi.CodecVideo != "hevc" || pi.CodecAudio != "eac3" || pi.Channels != 8 || !pi.DolbyVision || pi.Resolution != "2160p" || len(pi.Languages) != 2 {
+		t.Fatalf("analyse %+v", pi)
+	}
+	if !sameFile([]*version{{size: 11198867551, sizeExact: true}}, r.size) {
+		t.Fatal("même fichier qu'un torrent : à écarter")
+	}
+	res := &resolver{cfg: config{base: "http://sf", streamCfg: "CFG"}}
+	if u := res.playbackURL(v); u != "http://sf/playback/CFG/alko/0c9ad62f-df66-48f5-8b5c-0d7f12378484" {
+		t.Fatalf("lien %s", u)
+	}
+	if !res.cached(nil, v) {
+		t.Fatal("Alkodiques : toujours en cache")
+	}
+}
+
+// Torrent hors cache dont les Alkodiques ont le même fichier (même taille) : ce fichier le remplace,
+// avant une autre release de même qualité.
+func TestSubstituteSameFileFromAlko(t *testing.T) {
+	other := streamSrc{hash: "autre", instant: true, bucket: "2160", remux: true}
+	twin := streamSrc{hash: "alko:x", instant: true, bucket: "2160", size: 55997527634}
+	e := &cacheEntry{at: time.Now(), done: make(chan struct{}), srcs: []streamSrc{other, twin},
+		instant: map[string]bool{"autre": true, "alko:x": true}}
+	close(e.done)
+	r := &resolver{cc: &cacheChecker{entries: map[string]*cacheEntry{"movie/tt1": e}}, cache: map[string]resolved{}}
+	v := &version{id: "v", infoHash: "orig", imdb: "tt1", mediaType: "movie", bucket: "2160", remux: true,
+		size: 55997527634, sizeExact: true, origSize: 55997527634, origExact: true}
+	if !r.cached(context.Background(), v) || r.servedHash(v) != "alko:x" {
+		t.Fatalf("servi %s : le même fichier des Alkodiques est attendu", r.servedHash(v))
 	}
 }

@@ -175,13 +175,30 @@ func changedSince(ctx context.Context, dsn string, wm int64, fps map[titleKey]ti
 	if err := rows.Err(); err != nil {
 		return nil, nil, wm, err
 	}
-	if len(touched) == 0 {
+	// Fichiers des Alkodiques ajoutés ou modifiés : leurs titres sont rechargés directement (les
+	// retraits ne sont vus qu'au rechargement complet). Une resynchronisation complète réécrit tout :
+	// au-delà de maxAlkoTitles, on laisse ce travail au rechargement complet.
+	alko, err := alkoChanged(ctx, conn, lo, hi, wrapped)
+	if err != nil {
+		log.Printf("surveillance : Alkodiques : %v", err)
+		alko = nil
+	} else if len(alko) > maxAlkoTitles {
+		log.Printf("surveillance : %d titres modifiés chez les Alkodiques, pris au prochain rechargement complet", len(alko))
+		alko = nil
+	}
+	if len(touched) == 0 && len(alko) == 0 {
 		return nil, nil, newWM, nil
 	}
 
+	changed := map[titleKey]bool{}
+	for k := range alko {
+		changed[k] = true
+	}
 	var fresh map[titleKey]titleFP
 	full := len(ids) > maxTargetedTitles
-	if full {
+	if len(touched) == 0 {
+		fresh = map[titleKey]titleFP{}
+	} else if full {
 		fresh, err = fingerprints(ctx, conn, nil)
 	} else {
 		list := make([]int64, 0, len(ids))
@@ -193,7 +210,6 @@ func changedSince(ctx context.Context, dsn string, wm int64, fps map[titleKey]ti
 	if err != nil {
 		return nil, nil, wm, err
 	}
-	changed := map[titleKey]bool{}
 	check := func(k titleKey) {
 		f, ok := fresh[k]
 		if old, had := fps[k]; ok != had || f != old {
@@ -494,4 +510,27 @@ func (s *siloNotifier) scan(ctx context.Context, p string) error {
 		return fmt.Errorf("%s : statut %d %s", p, resp.StatusCode, msg)
 	}
 	return nil
+}
+
+const maxAlkoTitles = 500
+
+// alkoChanged liste les titres dont un fichier des Alkodiques a été écrit depuis le repère (xmin).
+func alkoChanged(ctx context.Context, conn *pgx.Conn, lo, hi int64, wrapped bool) (map[titleKey]bool, error) {
+	rows, err := conn.Query(ctx, `select distinct tmdb, kind = 'episode'
+	                                from alko_integration.files
+	                               where xmin::text::bigint >= $1 or ($3 and xmin::text::bigint < $2)`, lo, hi, wrapped)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[titleKey]bool{}
+	for rows.Next() {
+		var id int64
+		var series bool
+		if err := rows.Scan(&id, &series); err != nil {
+			return nil, err
+		}
+		out[titleKey{series, id}] = true
+	}
+	return out, rows.Err()
 }

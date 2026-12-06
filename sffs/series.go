@@ -218,6 +218,10 @@ func loadSeries(ctx context.Context, cfg config) ([]*show, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	alko, err := loadAlko(ctx, conn, "episode", cfg.seriesTmdb)
+	if err != nil {
+		return nil, err
+	}
 
 	tm := newTMDB(cfg)
 	ids := make([]int64, 0, len(byShow))
@@ -262,7 +266,7 @@ func loadSeries(ctx context.Context, cfg config) ([]*show, error) {
 		if info == nil || info.Missing || info.Name == "" {
 			continue
 		}
-		sh := buildShow(cfg, id, info, byShow[id])
+		sh := buildShow(cfg, id, info, byShow[id], alko[id])
 		if sh != nil {
 			out = append(out, sh)
 		}
@@ -270,7 +274,7 @@ func loadSeries(ctx context.Context, cfg config) ([]*show, error) {
 	return out, nil
 }
 
-func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow) *show {
+func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []alkoRow) *show {
 	name := cleanName(info.Name)
 	if info.Year > 0 {
 		name += fmt.Sprintf(" (%d)", info.Year)
@@ -345,6 +349,18 @@ func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow) *show {
 			}
 			v.name = fmt.Sprintf("%s - S%02dE%02d - %s", cleanName(info.Name), c.season, c.episode, versionFileName(base, r.hash))
 			k := epKey{c.season, c.episode}
+			cands[k] = append(cands[k], v)
+		}
+	}
+	// Fichiers des Alkodiques : un par épisode, sauf ceux qu'un torrent donne déjà.
+	for _, r := range alko {
+		k := epKey{r.season, r.episode}
+		if r.episode <= 0 || sameFile(cands[k], r.size) {
+			continue
+		}
+		if v := alkoVersion(cfg, r, "series"); v != nil {
+			v.imdb = imdb
+			v.name = fmt.Sprintf("%s - S%02dE%02d - %s", cleanName(info.Name), r.season, r.episode, v.name)
 			cands[k] = append(cands[k], v)
 		}
 	}

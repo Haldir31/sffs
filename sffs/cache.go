@@ -40,6 +40,7 @@ type streamSrc struct {
 	path    string // /playback/<config>/<requête>, à appeler sur SF_BASE
 	file    string
 	remux   bool
+	size    int64 // taille annoncée (fichiers des Alkodiques), 0 si inconnue
 }
 
 type cacheEntry struct {
@@ -117,6 +118,10 @@ var fallbackBuckets = map[string][]string{
 // cached indique si la version peut être lue sans téléchargement, en la remplaçant si besoin
 // par une source en cache de qualité proche.
 func (r *resolver) cached(ctx context.Context, v *version) bool {
+	if isAlko(v) { // stocké chez AllDebrid : toujours lisible
+		stats.playStatus(v.id, "cache", "", "")
+		return true
+	}
 	if v.imdb == "" {
 		stats.playStatus(v.id, "no_imdb", "", "") // sans IMDb, pas de liste StreamFusion à consulter
 		return false
@@ -156,11 +161,25 @@ func (r *resolver) cached(ctx context.Context, v *version) bool {
 		stats.playStatus(v.id, "community", "", "")
 		return true
 	}
+	// Le même fichier (même taille, à l'octet) chez les Alkodiques : remplaçante idéale.
+	if v.origExact {
+		for i := range e.srcs {
+			s := e.srcs[i]
+			if s.instant && s.size > 0 && uint64(s.size) == v.origSize {
+				log.Printf("substitution %s %q -> %s %q (%s, même fichier)", v.id, v.name, short8(s.hash), s.file, s.bucket)
+				v.sub = &s
+				v.sizeExact = false
+				delete(r.cache, v.id)
+				stats.playStatus(v.id, "substitution", s.file, s.bucket)
+				return true
+			}
+		}
+	}
 	// Un REMUX hors cache est remplacé d'abord par un autre REMUX en cache de même qualité.
 	for i := range e.srcs {
 		s := e.srcs[i]
 		if v.remux && s.instant && s.remux && s.bucket == v.bucket {
-			log.Printf("substitution %s %q -> %s %q (%s, remux)", v.id, v.name, s.hash[:8], s.file, s.bucket)
+			log.Printf("substitution %s %q -> %s %q (%s, remux)", v.id, v.name, short8(s.hash), s.file, s.bucket)
 			v.sub = &s
 			v.sizeExact = false
 			delete(r.cache, v.id)
@@ -179,7 +198,7 @@ func (r *resolver) cached(ctx context.Context, v *version) bool {
 		}
 		if best >= 0 {
 			s := e.srcs[best]
-			log.Printf("substitution %s %q -> %s %q (%s)", v.id, v.name, s.hash[:8], s.file, b)
+			log.Printf("substitution %s %q -> %s %q (%s)", v.id, v.name, short8(s.hash), s.file, b)
 			v.sub = &s
 			v.sizeExact = false // taille réelle apprise juste après
 			delete(r.cache, v.id)
@@ -302,7 +321,8 @@ func (cc *cacheChecker) fetch(cfg config, kind, id string) (_ []streamSrc, err e
 			URL           string `json:"url"`
 			InfoHash      string `json:"infoHash"`
 			BehaviorHints struct {
-				Filename string `json:"filename"`
+				VideoSize int64  `json:"videoSize"`
+				Filename  string `json:"filename"`
 			} `json:"behaviorHints"`
 		} `json:"streams"`
 	}
@@ -341,6 +361,7 @@ func (cc *cacheChecker) fetch(cfg config, kind, id string) (_ []streamSrc, err e
 			path:    u.EscapedPath(),
 			file:    file,
 			remux:   isRemux(s.Name, file),
+			size:    s.BehaviorHints.VideoSize,
 		})
 	}
 	return out, nil

@@ -29,7 +29,16 @@
 6. **Substitution.** Si la version choisie n'est pas en cache chez AllDebrid, sffs la remplace par une version
    en cache de qualité proche : une remux par une autre remux de même qualité d'abord, sinon même qualité,
    puis la plus proche. L'attribut `user.sf.served` donne alors le hash de la version réellement servie, et
-   Silo analyse cette remplaçante avant de choisir comment lire. Si l'original repasse en cache, sffs y revient.
+   Silo analyse cette remplaçante avant de choisir comment lire. Si les Alkodiques ont exactement le même
+   fichier (même taille), il est choisi en premier. Une remplaçante encore en cache reste servie ; sffs ne
+   revient à l'original que lorsqu'elle n'est plus en cache (changer de source en pleine lecture arrêterait
+   le lecteur).
+6 bis. **Alkodiques.** StreamFusion synchronise la base des Alkodiques (`alko_integration.files`) : des
+   fichiers déjà stockés chez AllDebrid, rattachés à un film ou un épisode par TMDB, avec leur taille exacte
+   et une analyse ffprobe. sffs les ajoute comme versions des films et séries déjà connus (sauf un fichier
+   identique à un torrent présenté), toujours « en cache », lus par `/playback/<config des listes>/alko/<id>`.
+   Leur clé (`user.sf.served`) est `alko:<id>`. Ni le scan de Silo ni sffs ne contactent AllDebrid pour eux
+   avant une lecture.
 7. **Mises à jour.** Chaque minute (`SFFS_WATCH`), sffs cherche les sources ajoutées ou modifiées dans
    StreamFusion, recharge seulement les titres concernés et met à jour l'arborescence **sans démonter**. Il
    repère les lignes par leur numéro de transaction Postgres (`xmin`), pas par `updated_at` : les torrents
