@@ -61,6 +61,7 @@ build_silo() {
     "${src_label[@]}" --label sffs.silo.base="$SILO_BASE" --label sffs.silo.migration="$mig" --label sffs.tree="$(tree silo)" \
     --build-arg BUILD_REVISION="$(git rev-parse --short HEAD)" \
     --build-arg BUILD_DATE="$(date -u +%FT%TZ)" \
+    --build-arg BUILD_JOBS="${SILO_BUILD_JOBS:-32}" \
     -t "$SILO_IMAGE" .
 }
 
