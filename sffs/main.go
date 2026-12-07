@@ -202,6 +202,7 @@ type version struct {
 	probeJSON []byte
 
 	imdb      string // tt… du film ou de la série (vérification du cache)
+	tmdb      int64  // film ou série (remplaçante Usenet)
 	mediaType string // "movie" ou "series"
 	season    int
 	episode   int
@@ -428,6 +429,9 @@ func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 		m.dirName = fmt.Sprintf("%s {tmdb-%d}", name, tmdb)
 		if !gate.allow(false, tmdb, len(alko[tmdb]) > 0, m.dirName) {
 			continue // catalogue Alkodiques : masqué tant qu'il n'est pas débloqué (gate.go)
+		}
+		for _, v := range m.versions {
+			v.tmdb = tmdb
 		}
 		if best := majority(imdbs[tmdb]); best != "" {
 			for _, v := range m.versions {
@@ -931,12 +935,25 @@ func (r *resolver) resolve(ctx context.Context, v *version, fresh bool) (string,
 	if !r.cached(ctx, v) {
 		return "", errNotCached
 	}
-	target := r.playbackURL(v)
 	r.mu.Lock()
-	if v.sub != nil {
-		target = r.cfg.base + v.sub.path
-	}
+	sub := v.sub
 	r.mu.Unlock()
+	if isUsenetSub(sub) { // remplaçante Usenet (usenet.go)
+		t0 := time.Now()
+		u, err := usenet.resolveKey(ctx, strings.TrimPrefix(sub.hash, usenetPrefix), v.season, v.episode, v.id)
+		if err != nil {
+			return "", err
+		}
+		stats.noteResolve(v.id, hostOf(u), time.Since(t0))
+		r.mu.Lock()
+		r.cache[v.id] = resolved{url: u, at: time.Now()}
+		r.mu.Unlock()
+		return u, nil
+	}
+	target := r.playbackURL(v)
+	if sub != nil {
+		target = r.cfg.base + sub.path
+	}
 	t0 := time.Now()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	req.Header.Set("Range", "bytes=0-0")
@@ -1405,7 +1422,7 @@ func (f *fileNode) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.
 // du conteneur), lue juste après par l'analyse de la lecture.
 func (f *fileNode) learnSize(ctx context.Context, tail bool) {
 	wait := 30 * time.Second
-	if isUsenet(f.v) { // NZB récupéré puis importé par InfiniDysk (quelques secondes à 2 minutes)
+	if isUsenet(f.v) || f.v.imdb != "" { // Usenet (version ou remplaçante) : recherche, NZB, import (jusqu'à 2 minutes)
 		wait = 3 * time.Minute
 	}
 	cctx, cancel := context.WithTimeout(context.Background(), wait)

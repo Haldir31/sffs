@@ -116,8 +116,33 @@ var fallbackBuckets = map[string][]string{
 }
 
 // cached indique si la version peut être lue sans téléchargement, en la remplaçant si besoin
-// par une source en cache de qualité proche.
+// par une source en cache de qualité proche, ou à défaut par une release Usenet (usenet.go) :
+// comme Ether cherche une source au moment de la lecture, un épisode présenté reste lisible même
+// quand son torrent n'est plus dans le cache du débrideur.
 func (r *resolver) cached(ctx context.Context, v *version) bool {
+	if r.cachedDebrid(ctx, v) {
+		return true
+	}
+	if isAlko(v) || isUsenet(v) {
+		return false
+	}
+	s := usenet.substitute(ctx, v)
+	if s == nil {
+		return false
+	}
+	r.mu.Lock()
+	v.sub = s
+	v.sizeExact = false // taille réelle apprise à l'armement
+	delete(r.cache, v.id)
+	r.mu.Unlock()
+	log.Printf("substitution %s %q -> Usenet %q (%s)", v.id, v.name, s.file, s.bucket)
+	stats.playStatus(v.id, "substitution", s.file, s.bucket)
+	return true
+}
+
+func isUsenetSub(s *streamSrc) bool { return s != nil && strings.HasPrefix(s.hash, usenetPrefix) }
+
+func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 	if isAlko(v) { // stocké chez AllDebrid : toujours lisible
 		stats.playStatus(v.id, "cache", "", "")
 		return true
@@ -140,6 +165,16 @@ func (r *resolver) cached(ctx context.Context, v *version) bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Une remplaçante Usenet reste servie tant que sa release n'est pas morte (mêmes octets).
+	if isUsenetSub(v.sub) {
+		if !usenet.isDead(strings.TrimPrefix(v.sub.hash, usenetPrefix)) {
+			stats.playStatus(v.id, "substitution", v.sub.file, v.sub.bucket)
+			return true
+		}
+		v.sub = nil
+		v.size, v.sizeExact = v.origSize, v.origExact
+		delete(r.cache, v.id)
+	}
 	// Une remplaçante encore en cache reste servie, même si la liste rafraîchie annonce de
 	// nouveau l'original : revenir à lui en cours de lecture change la taille et les octets du
 	// fichier (le lecteur s'arrête : « byte ranges with other bytes »), et l'original avait été

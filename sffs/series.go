@@ -408,6 +408,9 @@ func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []al
 		}
 	}
 	for k, vs := range cands {
+		for _, v := range vs {
+			v.tmdb = tmdb
+		}
 		if imdb != "" {
 			key := fmt.Sprintf("series/%s:%d:%d", imdb, k.s, k.e)
 			for _, v := range vs {

@@ -175,3 +175,35 @@ func TestSelectKeepsOneUsenetPerQuality(t *testing.T) {
 		t.Fatal("release Usenet écartée par les torrents en cache")
 	}
 }
+
+func TestUsenetSubstitute(t *testing.T) {
+	old := usenet
+	defer func() { usenet = old }()
+	s := &usenetSvc{sffs: config{langs: []string{"fr"}, remux: true}, refs: map[string]*usenetRef{}, byKey: map[gateKey][]*usenetRef{},
+		st: usenetState{Jobs: map[string]*usenetJob{}, Dead: map[string]usenetDead{}}}
+	usenet = s
+	k := gateKey{series: true, tmdb: 210763}
+	pack := &usenetRef{Indexer: "TM", GUID: "p", Name: "Show.S01.FRENCH.1080p.WEB.x264-A", Size: 9000, Series: true, TMDB: 210763, Season: 1, Langs: "French"}
+	ep := &usenetRef{Indexer: "E", GUID: "e", Name: "Show.S01E01.FRENCH.1080p.WEB.x264-B", Size: 900, Series: true, TMDB: 210763, Season: 1, Episode: 1, Langs: "French"}
+	other := &usenetRef{Indexer: "E", GUID: "o", Name: "Show.S01E02.FRENCH.1080p.WEB.x264-B", Size: 900, Series: true, TMDB: 210763, Season: 1, Episode: 2, Langs: "French"}
+	for _, r := range []*usenetRef{pack, ep, other} {
+		s.indexLocked(r)
+	}
+	v := &version{mediaType: "series", tmdb: 210763, season: 1, episode: 1, bucket: "1080"}
+	got := s.bestFor(k, v)
+	if got == nil || got.hash != usenetPrefix+ep.key() {
+		t.Fatalf("épisode seul attendu : %+v", got)
+	}
+	s.st.Dead[ep.key()] = usenetDead{}
+	if got := s.bestFor(k, v); got == nil || got.hash != usenetPrefix+pack.key() {
+		t.Fatalf("pack attendu : %+v", got)
+	}
+	v3 := &version{mediaType: "series", tmdb: 210763, season: 1, episode: 3, bucket: "1080"}
+	if got := s.bestFor(k, v3); got == nil || got.hash != usenetPrefix+pack.key() {
+		t.Fatalf("pack pour S01E03 : %+v", got)
+	}
+	s.st.Dead[pack.key()] = usenetDead{}
+	if got := s.bestFor(k, v3); got != nil {
+		t.Fatalf("aucune remplaçante attendue : %+v", got)
+	}
+}

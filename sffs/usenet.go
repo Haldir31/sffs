@@ -1089,10 +1089,15 @@ func (s *usenetSvc) markDead(key, reason string) {
 // resolve renvoie l'adresse WebDAV du fichier chez InfiniDysk, après y avoir confié le NZB si
 // besoin. C'est le seul endroit où un NZB est récupéré : à la lecture.
 func (s *usenetSvc) resolve(ctx context.Context, v *version) (string, error) {
+	return s.resolveKey(ctx, strings.TrimPrefix(v.infoHash, usenetPrefix), v.season, v.episode, v.id)
+}
+
+// resolveKey : comme resolve, pour une release donnée (version Usenet ou remplaçante).
+func (s *usenetSvc) resolveKey(ctx context.Context, key string, season, episode int, id string) (string, error) {
 	if s == nil {
 		return "", errNotCached
 	}
-	key := strings.TrimPrefix(v.infoHash, usenetPrefix)
+	v := &version{id: id, season: season, episode: episode}
 	// Une seule récupération à la fois par release.
 	for {
 		s.mu.Lock()
@@ -1481,4 +1486,66 @@ func (s *usenetSvc) view() usenetView {
 		v.Indexers = append(v.Indexers, iv)
 	}
 	return v
+}
+
+// substitute : release Usenet pour remplacer une version torrent hors cache (même film, ou même
+// épisode, pack de la saison compris). D'abord dans la base ; sinon une recherche du titre chez
+// les indexeurs (au plus une par heure et par titre), à la lecture seulement.
+func (s *usenetSvc) substitute(ctx context.Context, v *version) *streamSrc {
+	if s == nil || v.tmdb <= 0 {
+		return nil
+	}
+	k := gateKey{series: v.mediaType == "series", tmdb: v.tmdb}
+	if c := s.bestFor(k, v); c != nil {
+		return c
+	}
+	if s.searchTitleWithin(k, time.Hour) == 0 {
+		return nil
+	}
+	return s.bestFor(k, v)
+}
+
+func (s *usenetSvc) bestFor(k gateKey, v *version) *streamSrc {
+	s.mu.Lock()
+	refs := append([]*usenetRef(nil), s.byKey[k]...)
+	s.mu.Unlock()
+	order := map[string]int{}
+	for i, b := range fallbackBuckets[v.bucket] {
+		order[b] = i
+	}
+	var best *version
+	var bestRef *usenetRef
+	rank := func(c *version, r *usenetRef) [4]int {
+		pack := 0
+		if r.Series && r.Episode == 0 {
+			pack = 1 // un épisode seul avant un pack (NZB plus petit)
+		}
+		return [4]int{c.langScore, order[c.bucket], pack, -int(r.Pub.Unix() / 3600)}
+	}
+	for _, r := range refs {
+		if k.series && (r.Season != v.season || (r.Episode != 0 && r.Episode != v.episode)) {
+			continue
+		}
+		c := usenetVersion(s.sffs, r, v.season, v.episode, estimatedFileSize(r.Size))
+		if c == nil {
+			continue
+		}
+		if best == nil {
+			best, bestRef = c, r
+			continue
+		}
+		a, b := rank(c, r), rank(best, bestRef)
+		for i := range a {
+			if a[i] != b[i] {
+				if a[i] < b[i] {
+					best, bestRef = c, r
+				}
+				break
+			}
+		}
+	}
+	if best == nil || best.langScore >= len(s.sffs.langs) && s.sffs.requireHD {
+		return nil
+	}
+	return &streamSrc{hash: best.infoHash, instant: true, bucket: best.bucket, file: bestRef.Name, remux: best.remux}
 }
