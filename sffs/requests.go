@@ -204,7 +204,7 @@ func (s *requestStore) loop() {
 				s.state(r.key())
 				continue
 			}
-			if done >= requestBatch {
+			if done >= requestBatch || !usenet.roomForQueue() {
 				break
 			}
 			s.search(r, true)
@@ -269,6 +269,53 @@ func (u *uiServer) requestStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	kind := q.Get("kind")
 	writeJSON(w, requests.state(gateKey{series: kind == "series" || kind == "tv" || kind == "série", tmdb: id}))
+}
+
+// requestBulk : POST /api/request/bulk {"requester":"…","items":[{"kind":"movie","tmdb":1,"title":"…","year":2000}]}.
+// Import groupé (ex. titres d'InfiniDysk) : titres débloqués sans recherche immédiate puis
+// rechargés ; la file des demandes cherche ensuite ceux qui restent sans version, à son rythme.
+func (u *uiServer) requestBulk(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Requester string `json:"requester"`
+		Items     []struct {
+			Kind  string `json:"kind"`
+			TMDB  int64  `json:"tmdb"`
+			Title string `json:"title"`
+			Year  int    `json:"year"`
+		} `json:"items"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&in) != nil || len(in.Items) == 0 {
+		http.Error(w, "items attendus", http.StatusBadRequest)
+		return
+	}
+	var keys []gateKey
+	added := 0
+	requests.mu.Lock()
+	for _, it := range in.Items {
+		if it.TMDB <= 0 {
+			continue
+		}
+		k := gateKey{series: it.Kind == "series" || it.Kind == "tv" || it.Kind == "série", tmdb: it.TMDB}
+		keys = append(keys, k)
+		if _, ok := requests.items[k.String()]; !ok {
+			kind := "movie"
+			if k.series {
+				kind = "series"
+			}
+			requests.items[k.String()] = &titleRequest{Kind: kind, TMDB: k.tmdb, Title: it.Title, Year: it.Year, Requester: in.Requester, At: time.Now().UTC()}
+			added++
+		}
+	}
+	requests.mu.Unlock()
+	unlocked := gate.unlockQuiet(keys, "import "+in.Requester)
+	requests.save()
+	go func() {
+		for _, k := range keys {
+			usenetTouched <- k // rechargement par la surveillance (par lots de 500)
+		}
+	}()
+	log.Printf("demandes : import de %d titres (%s), %d nouveaux, %d débloqués", len(keys), in.Requester, added, unlocked)
+	writeJSON(w, map[string]int{"titles": len(keys), "added": added, "unlocked": unlocked})
 }
 
 // usenetStatus : GET /api/usenet (compteurs Usenet et demandes, interface web).

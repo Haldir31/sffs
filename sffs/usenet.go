@@ -393,6 +393,24 @@ func (s *usenetSvc) pruneLocked() {
 	}
 }
 
+// roomForQueue : chaque indexeur a encore plus de la moitié de ses requêtes du jour. La file
+// des demandes (requests.go) ne cherche qu'à cette condition, pour laisser la veille et les
+// recherches interactives passer.
+func (s *usenetSvc) roomForQueue() bool {
+	if s == nil {
+		return false
+	}
+	day := time.Now().UTC().Format("2006-01-02") + "|"
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ix := range s.cfg.Indexers {
+		if s.st.Budget[day+ix.Name+"|req"]*2 >= ix.DailyRequests {
+			return false
+		}
+	}
+	return true
+}
+
 // spend admet n unités d'un budget quotidien ; false s'il est épuisé.
 func (s *usenetSvc) spend(ix, kind string, limit int) bool {
 	k := time.Now().UTC().Format("2006-01-02") + "|" + ix + "|" + kind
