@@ -233,3 +233,27 @@ func short8(h string) string {
 	}
 	return h
 }
+
+// mergeSameFile ne garde qu'une version par fichier : des torrents différents qui donnent un
+// fichier de même taille exacte sont le même fichier (republication sur plusieurs trackers).
+// La première, la mieux classée par la sélection, est présentée ; les autres deviennent ses
+// jumeaux, essayés à la lecture si elle n'est pas en cache (cached).
+func mergeSameFile(vs []*version) []*version {
+	first := map[uint64]*version{}
+	out := vs[:0]
+	for _, v := range vs {
+		if !v.sizeExact || v.size == 0 || isAlko(v) {
+			out = append(out, v)
+			continue
+		}
+		if keep, ok := first[v.size]; ok {
+			if v.infoHash != keep.infoHash {
+				keep.twins = append(keep.twins, v.infoHash)
+			}
+			continue
+		}
+		first[v.size] = v
+		out = append(out, v)
+	}
+	return out
+}

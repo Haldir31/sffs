@@ -161,6 +161,22 @@ func (r *resolver) cached(ctx context.Context, v *version) bool {
 		stats.playStatus(v.id, "community", "", "")
 		return true
 	}
+	// Un torrent jumeau (même fichier, regroupé par mergeSameFile) en cache : rien ne change pour Silo.
+	for _, h := range v.twins {
+		if !e.instant[h] {
+			continue
+		}
+		for i := range e.srcs {
+			if e.srcs[i].hash == h {
+				s := e.srcs[i]
+				log.Printf("substitution %s %q -> %s (même fichier, autre torrent)", v.id, v.name, short8(h))
+				v.sub = &s
+				delete(r.cache, v.id)
+				stats.playStatus(v.id, "substitution", s.file, s.bucket)
+				return true
+			}
+		}
+	}
 	// Le même fichier (même taille, à l'octet) chez les Alkodiques : remplaçante idéale.
 	if v.origExact {
 		for i := range e.srcs {

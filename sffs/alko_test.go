@@ -87,3 +87,24 @@ func TestAlkoProbeFromName(t *testing.T) {
 		t.Fatalf("analyse %+v langues %v", pi, langs)
 	}
 }
+
+func TestMergeSameFile(t *testing.T) {
+	a := &version{id: "a", infoHash: "aaa", size: 2309702021, sizeExact: true}
+	b := &version{id: "b", infoHash: "bbb", size: 2309702021, sizeExact: true}
+	c := &version{id: "c", infoHash: "ccc", size: 2309702021, sizeExact: true}
+	d := &version{id: "d", infoHash: "ddd", size: 999, sizeExact: true}
+	est := &version{id: "e", infoHash: "eee", size: 2309702021} // taille estimée : gardée
+	got := mergeSameFile([]*version{a, b, c, d, est})
+	if len(got) != 3 || got[0] != a || got[1] != d || got[2] != est || len(a.twins) != 2 || a.twins[0] != "bbb" {
+		t.Fatalf("versions %v jumeaux %v", got, a.twins)
+	}
+	// À la lecture : présentée hors cache, jumeau en cache -> servi à sa place.
+	e := &cacheEntry{at: time.Now(), done: make(chan struct{}), srcs: []streamSrc{{hash: "aaa"}, {hash: "ccc", instant: true}},
+		instant: map[string]bool{"ccc": true}}
+	close(e.done)
+	r := &resolver{cc: &cacheChecker{entries: map[string]*cacheEntry{"movie/tt1": e}}, cache: map[string]resolved{}}
+	a.imdb, a.mediaType, a.origSize, a.origExact = "tt1", "movie", a.size, true
+	if !r.cached(context.Background(), a) || r.servedHash(a) != "ccc" || a.size != 2309702021 {
+		t.Fatalf("servi %s", r.servedHash(a))
+	}
+}

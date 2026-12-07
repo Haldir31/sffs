@@ -218,7 +218,8 @@ type version struct {
 	seeders    int
 	releaseKey string // release + taille, pour dédoublonner
 	year       int
-	remux      bool // release REMUX (gardée en priorité dans sa qualité)
+	remux      bool     // release REMUX (gardée en priorité dans sa qualité)
+	twins      []string // torrents qui donnent le même fichier (même taille) : remplaçantes à la lecture
 }
 
 type movie struct {
@@ -421,6 +422,7 @@ func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 		}
 		before := len(m.versions)
 		m.versions = selectVersions(m.versions, cfg, year, cfg.perQuality)
+		m.versions = mergeSameFile(m.versions)
 		if len(cfg.tmdb) > 0 && !cfg.partial {
 			log.Printf("%s : %d versions retenues sur %d", m.dirName, len(m.versions), before)
 		}

@@ -382,6 +382,7 @@ func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []al
 			}
 		}
 		vs = selectVersions(vs, cfg, 0, cfg.seriesPerQuality)
+		vs = mergeSameFile(vs)
 		if len(vs) == 0 {
 			continue
 		}
