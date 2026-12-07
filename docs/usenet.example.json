@@ -1,0 +1,13 @@
+{
+ "indexers": [
+  {"name": "Indexeur FR", "url": "https://indexeur.example/api", "apikey": "<clé d'API>",
+   "movie_cats": "2000", "tv_cats": "5000", "page": 100,
+   "daily_requests": 300, "daily_grabs": 60, "backfill_pages": 10,
+   "movie_id": "tmdbid", "tv_id": "imdbid"}
+ ],
+ "infinidysk": {"url": "http://127.0.0.1:23100", "sab_key": "<clé SABnzbd d'InfiniDysk>",
+   "dav_user": "<utilisateur WebDAV>", "dav_password": "<mot de passe WebDAV>",
+   "category": "sffs", "mount_dir": "/home/<utilisateur>/infinidysk"},
+ "poll_minutes": 15, "search_daily": 60, "grabs_per_10min": 6, "show_usenet_titles": false,
+ "max_refs": 250000, "retention_days": 365, "import_timeout_s": 150
+}

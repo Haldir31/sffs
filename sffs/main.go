@@ -392,6 +392,28 @@ func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 			}
 		}
 	}
+	// Releases Usenet (base tampon, usenet.go) : versions de plus, et titres inconnus de StreamFusion.
+	nzbs := usenet.movieRefs(ids)
+	for tmdb, rs := range nzbs {
+		m := byID[tmdb]
+		if m == nil {
+			m = &movie{tmdb: tmdb}
+			byID[tmdb] = m
+			titles[tmdb] = map[string]int{}
+			imdbs[tmdb] = map[string]int{}
+		}
+		for _, r := range rs {
+			if v := usenetVersion(cfg, r, 0, 0, estimatedFileSize(r.Size)); v != nil {
+				m.versions = append(m.versions, v)
+				if r.Title != "" {
+					titles[tmdb][fmt.Sprintf("%s\x00%d", r.Title, r.Year)]++
+				}
+				if r.IMDB != "" {
+					imdbs[tmdb][r.IMDB]++
+				}
+			}
+		}
+	}
 
 	out := make([]*movie, 0, len(byID))
 	for tmdb, m := range byID {
@@ -404,7 +426,7 @@ func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 			name += fmt.Sprintf(" (%d)", year)
 		}
 		m.dirName = fmt.Sprintf("%s {tmdb-%d}", name, tmdb)
-		if !gate.allow(false, tmdb, len(alko[tmdb]) > 0, m.dirName) {
+		if !gate.allow(false, tmdb, len(alko[tmdb]) > 0 || (usenet.showTitles() && len(nzbs[tmdb]) > 0), m.dirName) {
 			continue // catalogue Alkodiques : masqué tant qu'il n'est pas débloqué (gate.go)
 		}
 		if best := majority(imdbs[tmdb]); best != "" {
@@ -607,6 +629,18 @@ func selectVersions(vs []*version, cfg config, year, perQuality int) []*version 
 	for _, b := range []string{"2160", "1080"} {
 		for _, v := range kept {
 			if v.remux && v.bucket == b && v.langScore == best && !seenRelease[v.releaseKey] {
+				seenRelease[v.releaseKey] = true
+				count[b]++
+				out = append(out, v)
+				break
+			}
+		}
+	}
+	// Au moins une release Usenet par qualité quand il en existe une : un autre chemin que le
+	// débrideur, lu par InfiniDysk (usenet.go). Elle compte dans le quota de la qualité.
+	for _, b := range []string{"2160", "1080", "720"} {
+		for _, v := range kept {
+			if isUsenet(v) && v.bucket == b && v.langScore == best && !seenRelease[v.releaseKey] && (perQuality <= 0 || count[b] < perQuality) {
 				seenRelease[v.releaseKey] = true
 				count[b]++
 				out = append(out, v)
@@ -877,6 +911,21 @@ func (r *resolver) resolve(ctx context.Context, v *version, fresh bool) (string,
 		return hit.url, nil
 	}
 	r.mu.Unlock()
+
+	// Release Usenet : NZB confié à InfiniDysk, lu par son WebDAV (usenet.go).
+	if isUsenet(v) {
+		t0 := time.Now()
+		u, err := usenet.resolve(ctx, v)
+		if err != nil {
+			return "", err
+		}
+		stats.playStatus(v.id, "cache", "", "")
+		stats.noteResolve(v.id, hostOf(u), time.Since(t0))
+		r.mu.Lock()
+		r.cache[v.id] = resolved{url: u, at: time.Now()}
+		r.mu.Unlock()
+		return u, nil
+	}
 
 	// Appeler /playback sur un torrent absent du cache le ferait télécharger chez AllDebrid.
 	if !r.cached(ctx, v) {
@@ -1355,7 +1404,11 @@ func (f *fileNode) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.
 // débrideur (Content-Range de la première requête) ; tail demande aussi la fin du fichier (index
 // du conteneur), lue juste après par l'analyse de la lecture.
 func (f *fileNode) learnSize(ctx context.Context, tail bool) {
-	cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	wait := 30 * time.Second
+	if isUsenet(f.v) { // NZB récupéré puis importé par InfiniDysk (quelques secondes à 2 minutes)
+		wait = 3 * time.Minute
+	}
+	cctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	rf := f.remote(cctx, false)
 	if err := rf.prefetch(cctx, tail); err != nil {
@@ -1543,6 +1596,7 @@ func main() {
 		startUnlockSocket(os.Getenv("SFFS_API_SOCKET"))
 	}
 	configureCommunity()
+	configureUsenet(cfg, dataDir)
 
 	wc := loadWatchConfig()
 	stats.watchEvery = wc.every

@@ -1,0 +1,1333 @@
+package main
+
+// Usenet à la demande, sur le modèle de la veille d'Ether : sffs tient une base « tampon » de
+// références de releases (nom, taille, langues, TMDB), sans jamais récupérer de NZB pour la
+// remplir. Les versions Usenet sont mêlées aux torrents de StreamFusion et passent par la même
+// sélection (langue, quota par qualité). Le NZB n'est récupéré qu'à la lecture (armement) : il est
+// confié à InfiniDysk (API SABnzbd, catégorie dédiée que Radarr et Sonarr ignorent), qui présente
+// aussitôt le fichier et le lit à la demande sur Usenet ; sffs le lit par le WebDAV d'InfiniDysk.
+//
+//   - Veille : chaque indexeur est lu toutes les poll_minutes (catégories films et séries), page
+//     après page jusqu'à une release déjà connue ; quelques pages anciennes par jour complètent la
+//     base (backfill_pages).
+//   - Recherche par titre : seulement sur événement (titre débloqué, recherche dans Silo), au plus
+//     une fois par jour et par titre.
+//   - Budgets quotidiens par indexeur (requêtes, NZB) et plafond de NZB sur 10 minutes : rien ne
+//     part en masse. Une release dont le NZB ou l'import échoue est retenue comme morte.
+//   - Taille : celle de l'indexeur (release entière) sert d'estimation, corrigée à l'armement par
+//     la taille réelle du fichier (comme les épisodes de packs) ; elle est ensuite retenue.
+//
+// Réglages et secrets (clés des indexeurs, InfiniDysk) : SFFS_USENET_CONFIG (fichier 0600). La
+// base (liens des NZB compris, qui portent un jeton) : SFFS_USENET_STATE (0600). Rien de secret
+// n'est écrit dans le journal.
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const usenetPrefix = "usenet:"
+
+func isUsenet(v *version) bool { return strings.HasPrefix(v.infoHash, usenetPrefix) }
+
+type usenetIndexer struct {
+	Name          string `json:"name"`
+	URL           string `json:"url"` // point d'API Newznab (…/api)
+	APIKey        string `json:"apikey"`
+	MovieCats     string `json:"movie_cats"`
+	TVCats        string `json:"tv_cats"`
+	Page          int    `json:"page"`           // résultats par page (limite de l'indexeur)
+	DailyRequests int    `json:"daily_requests"` // requêtes d'API par jour
+	DailyGrabs    int    `json:"daily_grabs"`    // NZB récupérés par jour
+	BackfillPages int    `json:"backfill_pages"` // pages anciennes lues par jour et par type
+	MovieID       string `json:"movie_id"`       // paramètre de recherche d'un film : tmdbid ou imdbid
+	TVID          string `json:"tv_id"`          // d'une série : tmdbid ou imdbid
+}
+
+type infiniDyskConfig struct {
+	URL         string `json:"url"`
+	SABKey      string `json:"sab_key"`
+	DavUser     string `json:"dav_user"`
+	DavPassword string `json:"dav_password"`
+	Category    string `json:"category"`
+	MountDir    string `json:"mount_dir"`
+}
+
+type usenetConfig struct {
+	Indexers       []usenetIndexer  `json:"indexers"`
+	InfiniDysk     infiniDyskConfig `json:"infinidysk"`
+	PollMinutes    int              `json:"poll_minutes"`
+	SearchDaily    int              `json:"search_daily"`    // recherches texte (Silo) par jour
+	GrabsPer10Min  int              `json:"grabs_per_10min"` // NZB récupérés sur 10 minutes, tous indexeurs
+	ShowTitles     bool             `json:"show_usenet_titles"`
+	MaxRefs        int              `json:"max_refs"`
+	RetentionDays  int              `json:"retention_days"`
+	ImportTimeoutS int              `json:"import_timeout_s"`
+}
+
+// usenetRef : une release connue par l'indexeur, sans son NZB.
+type usenetRef struct {
+	Indexer string    `json:"i"`
+	GUID    string    `json:"g"`
+	Name    string    `json:"n"`
+	Link    string    `json:"l"` // lien du NZB (porte un jeton : jamais journalisé)
+	Size    int64     `json:"s"`
+	Pub     time.Time `json:"p"`
+	Series  bool      `json:"tv,omitempty"`
+	TMDB    int64     `json:"t"`
+	IMDB    string    `json:"im,omitempty"`
+	Title   string    `json:"ti,omitempty"` // titre de l'œuvre (nom de dossier d'un titre inconnu)
+	Year    int       `json:"y,omitempty"`
+	Langs   string    `json:"lg,omitempty"` // langues annoncées (texte libre de l'indexeur)
+	Season  int       `json:"se,omitempty"`
+	Episode int       `json:"ep,omitempty"` // 0 pour un pack de saison
+}
+
+func (r *usenetRef) key() string {
+	h := sha1.Sum([]byte(r.Indexer + "|" + r.GUID))
+	return hex.EncodeToString(h[:6])
+}
+
+// usenetJob : release confiée à InfiniDysk (fichiers présentés, taille réelle).
+type usenetJob struct {
+	NZO   string           `json:"nzo"`
+	Dir   string           `json:"dir"`   // dossier de la tâche sous content/<catégorie>/
+	Files map[string]int64 `json:"files"` // fichier vidéo -> taille
+	At    time.Time        `json:"at"`
+}
+
+type usenetDead struct {
+	At     time.Time `json:"at"`
+	Reason string    `json:"reason"`
+}
+
+type usenetState struct {
+	Refs     []*usenetRef          `json:"refs"`
+	Jobs     map[string]*usenetJob `json:"jobs"`
+	Dead     map[string]usenetDead `json:"dead"`
+	Budget   map[string]int        `json:"budget"`   // "AAAA-MM-JJ|indexeur|type" -> nombre
+	Cursor   map[string]int        `json:"cursor"`   // "indexeur|movie" -> décalage du rattrapage
+	Searched map[string]time.Time  `json:"searched"` // titre ou texte -> dernière recherche
+	Head     map[string]time.Time  `json:"head"`     // "indexeur|films" -> date de la plus récente release vue
+}
+
+type usenetSvc struct {
+	cfg   usenetConfig
+	sffs  config
+	path  string
+	http  *http.Client
+	mu    sync.Mutex
+	st    usenetState
+	refs  map[string]*usenetRef // clé -> référence
+	byKey map[gateKey][]*usenetRef
+	dirty bool
+	grabs []time.Time // NZB récupérés (fenêtre de 10 minutes)
+	busy  map[string]chan struct{}
+	want  chan gateKey
+	texts chan string
+}
+
+// usenet : nil tant que SFFS_USENET n'est pas activé (toutes les méthodes l'acceptent).
+var usenet *usenetSvc
+
+// usenetTouched : titres dont les références Usenet ont changé, rechargés par la surveillance.
+var usenetTouched = make(chan gateKey, 4096)
+
+func configureUsenet(cfg config, dataDir string) {
+	if os.Getenv("SFFS_USENET") != "1" {
+		return
+	}
+	cpath := envOr("SFFS_USENET_CONFIG", filepath.Join(dataDir, "usenet.json"))
+	b, err := os.ReadFile(cpath)
+	if err != nil {
+		log.Printf("usenet : réglages %s illisibles, Usenet désactivé", cpath)
+		return
+	}
+	var uc usenetConfig
+	if err := json.Unmarshal(b, &uc); err != nil {
+		log.Printf("usenet : réglages %s invalides (%v), Usenet désactivé", cpath, err)
+		return
+	}
+	defaults(&uc)
+	s := &usenetSvc{cfg: uc, sffs: cfg, path: envOr("SFFS_USENET_STATE", filepath.Join(dataDir, "usenet-state.json")),
+		http:  &http.Client{Timeout: 90 * time.Second},
+		busy:  map[string]chan struct{}{},
+		want:  make(chan gateKey, 256),
+		texts: make(chan string, 32),
+	}
+	s.load()
+	usenet = s
+	names := make([]string, 0, len(uc.Indexers))
+	for _, ix := range uc.Indexers {
+		names = append(names, ix.Name)
+	}
+	log.Printf("usenet : %d références, %d releases dans InfiniDysk, indexeurs %s", len(s.refs), len(s.st.Jobs), strings.Join(names, ", "))
+	go s.pollLoop()
+	go s.searchLoop()
+}
+
+func defaults(c *usenetConfig) {
+	if c.PollMinutes <= 0 {
+		c.PollMinutes = 15
+	}
+	if c.SearchDaily <= 0 {
+		c.SearchDaily = 60
+	}
+	if c.GrabsPer10Min <= 0 {
+		c.GrabsPer10Min = 6
+	}
+	if c.MaxRefs <= 0 {
+		c.MaxRefs = 250000
+	}
+	if c.RetentionDays <= 0 {
+		c.RetentionDays = 365
+	}
+	if c.ImportTimeoutS <= 0 {
+		c.ImportTimeoutS = 150
+	}
+	if c.InfiniDysk.Category == "" {
+		c.InfiniDysk.Category = "sffs"
+	}
+	for i := range c.Indexers {
+		ix := &c.Indexers[i]
+		if ix.Page <= 0 {
+			ix.Page = 100
+		}
+		if ix.DailyRequests <= 0 {
+			ix.DailyRequests = 300
+		}
+		if ix.DailyGrabs <= 0 {
+			ix.DailyGrabs = 60
+		}
+		if ix.BackfillPages < 0 {
+			ix.BackfillPages = 0
+		}
+		if ix.MovieID == "" {
+			ix.MovieID = "tmdbid"
+		}
+		if ix.TVID == "" {
+			ix.TVID = "tmdbid"
+		}
+	}
+}
+
+// ---------------------------------------------------------------- base
+
+func (s *usenetSvc) load() {
+	s.st = usenetState{}
+	if b, err := os.ReadFile(s.path); err == nil {
+		if err := json.Unmarshal(b, &s.st); err != nil {
+			log.Printf("usenet : %s illisible, base vide", s.path)
+			s.st = usenetState{}
+		}
+	}
+	if s.st.Jobs == nil {
+		s.st.Jobs = map[string]*usenetJob{}
+	}
+	if s.st.Dead == nil {
+		s.st.Dead = map[string]usenetDead{}
+	}
+	if s.st.Budget == nil {
+		s.st.Budget = map[string]int{}
+	}
+	if s.st.Cursor == nil {
+		s.st.Cursor = map[string]int{}
+	}
+	if s.st.Searched == nil {
+		s.st.Searched = map[string]time.Time{}
+	}
+	if s.st.Head == nil {
+		s.st.Head = map[string]time.Time{}
+	}
+	s.refs = map[string]*usenetRef{}
+	s.byKey = map[gateKey][]*usenetRef{}
+	for _, r := range s.st.Refs {
+		s.indexLocked(r)
+	}
+	s.st.Refs = nil
+}
+
+func (s *usenetSvc) indexLocked(r *usenetRef) bool {
+	k := r.key()
+	if _, ok := s.refs[k]; ok {
+		return false
+	}
+	s.refs[k] = r
+	gk := gateKey{series: r.Series, tmdb: r.TMDB}
+	s.byKey[gk] = append(s.byKey[gk], r)
+	return true
+}
+
+// save écrit la base si elle a changé (purge des références anciennes au passage).
+func (s *usenetSvc) save() {
+	s.mu.Lock()
+	if !s.dirty {
+		s.mu.Unlock()
+		return
+	}
+	s.pruneLocked()
+	st := s.st
+	st.Refs = make([]*usenetRef, 0, len(s.refs))
+	for _, r := range s.refs {
+		st.Refs = append(st.Refs, r)
+	}
+	b, err := json.Marshal(st)
+	s.dirty = false
+	s.mu.Unlock()
+	if err != nil {
+		return
+	}
+	tmp := s.path + ".tmp"
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		_ = os.Rename(tmp, s.path)
+	}
+}
+
+func (s *usenetSvc) pruneLocked() {
+	today := time.Now().UTC().Format("2006-01-02")
+	for k := range s.st.Budget {
+		if !strings.HasPrefix(k, today) {
+			delete(s.st.Budget, k)
+		}
+	}
+	for k, t := range s.st.Searched {
+		if time.Since(t) > 7*24*time.Hour {
+			delete(s.st.Searched, k)
+		}
+	}
+	limit := time.Now().AddDate(0, 0, -s.cfg.RetentionDays)
+	over := len(s.refs) - s.cfg.MaxRefs
+	if over <= 0 {
+		over = 0
+	}
+	var old []*usenetRef
+	for _, r := range s.refs {
+		if r.Pub.Before(limit) {
+			old = append(old, r)
+		}
+	}
+	if over > len(old) {
+		all := make([]*usenetRef, 0, len(s.refs))
+		for _, r := range s.refs {
+			all = append(all, r)
+		}
+		sort.Slice(all, func(i, j int) bool { return all[i].Pub.Before(all[j].Pub) })
+		old = all[:over]
+	}
+	if len(old) == 0 {
+		return
+	}
+	drop := map[string]bool{}
+	for _, r := range old {
+		k := r.key()
+		if _, used := s.st.Jobs[k]; used {
+			continue // déjà lue : gardée
+		}
+		drop[k] = true
+		delete(s.refs, k)
+	}
+	for gk, rs := range s.byKey {
+		kept := rs[:0]
+		for _, r := range rs {
+			if !drop[r.key()] {
+				kept = append(kept, r)
+			}
+		}
+		if len(kept) == 0 {
+			delete(s.byKey, gk)
+		} else {
+			s.byKey[gk] = kept
+		}
+	}
+}
+
+// spend admet n unités d'un budget quotidien ; false s'il est épuisé.
+func (s *usenetSvc) spend(ix, kind string, limit int) bool {
+	k := time.Now().UTC().Format("2006-01-02") + "|" + ix + "|" + kind
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.st.Budget[k] >= limit {
+		return false
+	}
+	s.st.Budget[k]++
+	s.dirty = true
+	return true
+}
+
+// ---------------------------------------------------------------- catalogue
+
+// movieRefs : références des films (ids vide = tous), par TMDB.
+func (s *usenetSvc) movieRefs(ids []int64) map[int64][]*usenetRef {
+	return s.refsOf(false, ids)
+}
+
+func (s *usenetSvc) showRefs(ids []int64) map[int64][]*usenetRef {
+	return s.refsOf(true, ids)
+}
+
+func (s *usenetSvc) refsOf(series bool, ids []int64) map[int64][]*usenetRef {
+	out := map[int64][]*usenetRef{}
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(ids) > 0 {
+		for _, id := range ids {
+			if rs := s.byKey[gateKey{series: series, tmdb: id}]; len(rs) > 0 {
+				out[id] = append([]*usenetRef(nil), rs...)
+			}
+		}
+		return out
+	}
+	for k, rs := range s.byKey {
+		if k.series == series {
+			out[k.tmdb] = append([]*usenetRef(nil), rs...)
+		}
+	}
+	return out
+}
+
+func (s *usenetSvc) showTitles() bool { return s != nil && s.cfg.ShowTitles }
+
+func (s *usenetSvc) isDead(key string) bool {
+	if s == nil {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, dead := s.st.Dead[key]
+	return dead
+}
+
+// knownSize : taille réelle du fichier, apprise à une lecture précédente.
+func (s *usenetSvc) knownSize(key string, season, episode int) (int64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.st.Jobs[key]
+	if j == nil {
+		return 0, false
+	}
+	if f, ok := pickJobFile(j.Files, season, episode); ok {
+		return j.Files[f], true
+	}
+	return 0, false
+}
+
+var langCodesOrder = []string{"fr", "en", "es", "de", "it"}
+
+func langCodes(text string) []string {
+	var out []string
+	for _, l := range langCodesOrder {
+		if langPatterns[l].MatchString(text) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// usenetVersion construit la version d'une release (nil si écartée comme un torrent).
+func usenetVersion(cfg config, r *usenetRef, season, episode int, size int64) *version {
+	if r.Size <= 0 || unplayable(r.Name, "") || excludedByChoice(cfg, r.Name, "") {
+		return nil
+	}
+	key := r.key()
+	if usenet.isDead(key) {
+		return nil
+	}
+	name := r.Name
+	ext := strings.ToLower(pathExt(name))
+	if !videoExt[ext] {
+		ext = ".mkv"
+	}
+	exact := false
+	if n, ok := usenet.knownSize(key, season, episode); ok {
+		size, exact = n, true
+	}
+	pi, _ := alkoProbe(alkoRow{filename: name}, ext)
+	pi.InfoHash, pi.Indexer = usenetPrefix+key, r.Indexer+" (Usenet)"
+	if codes := langCodes(r.Name + " " + r.Langs); len(codes) > 0 {
+		pi.Languages = codes
+	}
+	probe, _ := json.Marshal(pi)
+	mediaType := "movie"
+	id := "nzb-" + key
+	if r.Series {
+		mediaType = "series"
+		id = fmt.Sprintf("nzb-%s-s%02de%02d", key, season, episode)
+	}
+	v := &version{
+		id:        id,
+		size:      uint64(size),
+		mtime:     r.Pub,
+		infoHash:  usenetPrefix + key,
+		probeJSON: probe,
+		imdb:      r.IMDB,
+		mediaType: mediaType,
+		season:    season,
+		episode:   episode,
+		sizeExact: exact,
+		bucket:    bucketOf(pi.Resolution, name),
+		langScore: langScore(cfg.langs, name, []string{r.Langs}),
+		available: true, // lisible sans téléchargement préalable (InfiniDysk lit à la demande)
+		year:      r.Year,
+		remux:     isRemux(name, ""),
+		releaseKey: strings.ToLower(strings.Join(strings.Fields(strings.Map(func(c rune) rune {
+			if c == '.' || c == '_' || c == '-' {
+				return ' '
+			}
+			return c
+		}, strings.TrimSuffix(name, pathExt(name)))), " ")) + fmt.Sprintf("|%d", size/(100<<20)),
+	}
+	v.name = versionFileName(strings.TrimSuffix(name, pathExt(name))+ext, "nzb"+key)
+	return v
+}
+
+// estimatedFileSize : la release entière moins la parité (PAR2, ~5 %).
+func estimatedFileSize(total int64) int64 { return total * 95 / 100 }
+
+// ---------------------------------------------------------------- indexeurs
+
+type nzbAttr struct {
+	Name  string `xml:"name,attr"`
+	Value string `xml:"value,attr"`
+}
+
+type nzbItem struct {
+	Title       string `xml:"title"`
+	GUID        string `xml:"guid"`
+	Link        string `xml:"link"`
+	PubDate     string `xml:"pubDate"`
+	Description string `xml:"description"`
+	Category    string `xml:"category"`
+	Enclosure   struct {
+		URL    string `xml:"url,attr"`
+		Length int64  `xml:"length,attr"`
+	} `xml:"enclosure"`
+	Attrs []nzbAttr `xml:"attr"`
+}
+
+type nzbFeed struct {
+	XMLName xml.Name
+	Code    string    `xml:"code,attr"`
+	Desc    string    `xml:"description,attr"`
+	Items   []nzbItem `xml:"channel>item"`
+}
+
+var errBudget = errors.New("budget quotidien de l'indexeur atteint")
+
+// query interroge un indexeur (une requête comptée dans son budget).
+func (s *usenetSvc) query(ctx context.Context, ix usenetIndexer, params url.Values) ([]nzbItem, error) {
+	if !s.spend(ix.Name, "req", ix.DailyRequests) {
+		return nil, errBudget
+	}
+	params.Set("apikey", ix.APIKey)
+	params.Set("extended", "1")
+	if params.Get("limit") == "" {
+		params.Set("limit", strconv.Itoa(ix.Page))
+	}
+	sep := "?"
+	if strings.Contains(ix.URL, "?") {
+		sep = "&"
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ix.URL+sep+params.Encode(), nil)
+	req.Header.Set("User-Agent", "sffs")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s : %w", ix.Name, redactErr(err))
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, fmt.Errorf("%s : %w", ix.Name, redactErr(err))
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s : statut %d", ix.Name, resp.StatusCode)
+	}
+	var f nzbFeed
+	if err := xml.Unmarshal(body, &f); err != nil {
+		return nil, fmt.Errorf("%s : réponse illisible", ix.Name)
+	}
+	if f.XMLName.Local == "error" {
+		return nil, fmt.Errorf("%s : erreur %s %s", ix.Name, f.Code, f.Desc)
+	}
+	return f.Items, nil
+}
+
+var (
+	reTitleYear = regexp.MustCompile(`^(.+?) \(((?:19|20)\d{2})\)`)
+	reNameYear  = regexp.MustCompile(`^(.+?)[ ._(\[-]+((?:19|20)\d{2})(?:[ ._)\]-]|$)`)
+	reDigits    = regexp.MustCompile(`\d+`)
+)
+
+func attrInt(s string) int {
+	n, _ := strconv.Atoi(reDigits.FindString(s))
+	return n
+}
+
+// refOf traduit un résultat de l'indexeur ; nil s'il est inutilisable (pas de TMDB, protégé par
+// mot de passe, illisible, aucune langue préférée quand elles sont exigées).
+func (s *usenetSvc) refOf(ix usenetIndexer, it nzbItem, series bool) *usenetRef {
+	a := map[string]string{}
+	for _, at := range it.Attrs {
+		if _, ok := a[at.Name]; !ok {
+			a[at.Name] = at.Value
+		}
+	}
+	if a["password"] == "1" || a["password"] == "2" {
+		return nil
+	}
+	tmdb, _ := strconv.ParseInt(firstNonEmpty(a["tmdbid"], a["tmdb"]), 10, 64)
+	if tmdb <= 0 {
+		return nil
+	}
+	name := strings.TrimSpace(it.Title)
+	link := firstNonEmpty(it.Enclosure.URL, it.Link)
+	if name == "" || link == "" {
+		return nil
+	}
+	size := it.Enclosure.Length
+	if n, err := strconv.ParseInt(a["size"], 10, 64); err == nil && n > 0 {
+		size = n
+	}
+	pub, _ := time.Parse(time.RFC1123Z, strings.TrimSpace(firstNonEmpty(it.PubDate, a["usenetdate"])))
+	if pub.IsZero() {
+		pub = time.Now()
+	}
+	cat := attrInt(firstNonEmpty(a["category"], it.Category))
+	if cat >= 5000 && cat < 6000 {
+		series = true
+	} else if cat >= 2000 && cat < 3000 {
+		series = false
+	}
+	r := &usenetRef{Indexer: ix.Name, GUID: firstNonEmpty(it.GUID, link), Name: name, Link: link, Size: size,
+		Pub: pub, Series: series, TMDB: tmdb, Langs: a["language"]}
+	if im := firstNonEmpty(a["imdbid"], a["imdb"]); im != "" {
+		if !strings.HasPrefix(im, "tt") {
+			im = "tt" + im
+		}
+		r.IMDB = im
+	}
+	// Titre et année : description « Titre (Année) · … » (Elysium), attributs, ou nom de release.
+	desc := strings.TrimSpace(it.Description)
+	if m := reTitleYear.FindStringSubmatch(desc); m != nil {
+		r.Title, r.Year = m[1], attrInt(m[2])
+		if i := strings.LastIndex(desc, " · "); i >= 0 && r.Langs == "" {
+			r.Langs = desc[i+len(" · "):]
+		}
+	} else if t := firstNonEmpty(a["imdbtitle"], a["tvtitle"]); t != "" {
+		r.Title, r.Year = t, attrInt(a["imdbyear"])
+	} else if m := reNameYear.FindStringSubmatch(name); m != nil {
+		r.Title, r.Year = strings.TrimSpace(strings.NewReplacer(".", " ", "_", " ").Replace(m[1])), attrInt(m[2])
+	}
+	if series {
+		r.Season, r.Episode = attrInt(a["season"]), attrInt(a["episode"])
+		if ps, pe, ok := parseEpisode(name); ok && (r.Season == 0 || r.Episode == 0) {
+			r.Season, r.Episode = ps, pe
+		}
+		if r.Season == 0 {
+			if m := regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})(?:[^0-9e]|$)`).FindStringSubmatch(name); m != nil {
+				r.Season = attrInt(m[1]) // pack de saison
+			}
+		}
+		if r.Season == 0 {
+			return nil // intégrale ou numérotation inconnue
+		}
+	}
+	if unplayable(name, "") || excludedByChoice(s.sffs, name, "") {
+		return nil
+	}
+	if s.sffs.requireHD && !s.sffs.allVersions && langScore(s.sffs.langs, name, []string{r.Langs}) == len(s.sffs.langs) {
+		return nil // aucune langue préférée : jamais retenue par la sélection
+	}
+	return r
+}
+
+func firstNonEmpty(vs ...string) string {
+	for _, v := range vs {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// add range les résultats ; renvoie le nombre de nouvelles références et les titres touchés.
+func (s *usenetSvc) add(ix usenetIndexer, items []nzbItem, series bool) (fresh int, touched map[gateKey]bool) {
+	touched = map[gateKey]bool{}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range items {
+		r := s.refOf(ix, it, series)
+		if r == nil {
+			continue
+		}
+		if s.indexLocked(r) {
+			fresh++
+			touched[gateKey{series: r.Series, tmdb: r.TMDB}] = true
+			s.dirty = true
+		}
+	}
+	return fresh, touched
+}
+
+func notify(touched map[gateKey]bool) {
+	for k := range touched {
+		select {
+		case usenetTouched <- k:
+		default: // file pleine : le rechargement complet suivant les prendra
+		}
+	}
+}
+
+// ---------------------------------------------------------------- veille
+
+func (s *usenetSvc) pollLoop() {
+	time.Sleep(time.Minute) // laisser le premier chargement se terminer
+	tick := time.NewTicker(time.Duration(s.cfg.PollMinutes) * time.Minute)
+	defer tick.Stop()
+	for {
+		for _, ix := range s.cfg.Indexers {
+			for _, series := range []bool{false, true} {
+				cats := ix.MovieCats
+				if series {
+					cats = ix.TVCats
+				}
+				if cats == "" {
+					continue
+				}
+				s.pollHead(ix, cats, series)
+				s.backfill(ix, cats, series)
+			}
+		}
+		s.save()
+		<-tick.C
+	}
+}
+
+const headPages = 5
+
+// pollHead lit les dernières releases jusqu'à une release déjà connue.
+func (s *usenetSvc) pollHead(ix usenetIndexer, cats string, series bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	total := 0
+	touched := map[gateKey]bool{}
+	hk := ix.Name + "|" + kindName(series)
+	s.mu.Lock()
+	head := s.st.Head[hk]
+	s.mu.Unlock()
+	newest := head
+	for page := 0; page < headPages; page++ {
+		items, err := s.query(ctx, ix, url.Values{"t": {"search"}, "cat": {cats}, "offset": {strconv.Itoa(page * ix.Page)}})
+		if err != nil {
+			if !errors.Is(err, errBudget) {
+				log.Printf("usenet : veille %v", err)
+			}
+			break
+		}
+		// Arrêt sur une release déjà vue (gardée ou écartée) : date au plus celle de la tête.
+		reached := head.IsZero() // premier passage : une page, le rattrapage fait le reste
+		for _, it := range items {
+			pub, err := time.Parse(time.RFC1123Z, strings.TrimSpace(it.PubDate))
+			if err != nil {
+				continue
+			}
+			if pub.After(newest) {
+				newest = pub
+			}
+			if !head.IsZero() && !pub.After(head) {
+				reached = true
+			}
+		}
+		n, t := s.add(ix, items, series)
+		total += n
+		for k := range t {
+			touched[k] = true
+		}
+		if reached || len(items) < ix.Page {
+			break
+		}
+	}
+	if newest.After(head) {
+		s.mu.Lock()
+		s.st.Head[hk] = newest
+		s.dirty = true
+		s.mu.Unlock()
+	}
+	if total > 0 {
+		log.Printf("usenet : %s %s : %d nouvelles releases, %d titres", ix.Name, kindName(series), total, len(touched))
+		notify(touched)
+	}
+}
+
+// backfill lit une page plus ancienne par passage, dans la limite de backfill_pages par jour.
+func (s *usenetSvc) backfill(ix usenetIndexer, cats string, series bool) {
+	if ix.BackfillPages == 0 {
+		return
+	}
+	ck := ix.Name + "|" + kindName(series)
+	s.mu.Lock()
+	off, done := s.st.Cursor[ck], s.st.Cursor[ck] < 0
+	s.mu.Unlock()
+	if done || !s.spend(ix.Name, "backfill-"+kindName(series), ix.BackfillPages) {
+		return
+	}
+	if off == 0 {
+		off = ix.Page // la première page est celle de la veille
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	items, err := s.query(ctx, ix, url.Values{"t": {"search"}, "cat": {cats}, "offset": {strconv.Itoa(off)}})
+	if err != nil {
+		if !errors.Is(err, errBudget) {
+			log.Printf("usenet : rattrapage %v", err)
+		}
+		return
+	}
+	n, t := s.add(ix, items, series)
+	s.mu.Lock()
+	if len(items) < ix.Page {
+		s.st.Cursor[ck] = -1 // fin du catalogue de l'indexeur
+		log.Printf("usenet : %s %s : rattrapage terminé", ix.Name, kindName(series))
+	} else {
+		s.st.Cursor[ck] = off + len(items)
+	}
+	s.dirty = true
+	s.mu.Unlock()
+	if n > 0 {
+		notify(t)
+	}
+}
+
+func kindName(series bool) string {
+	if series {
+		return "séries"
+	}
+	return "films"
+}
+
+// ---------------------------------------------------------------- recherches sur événement
+
+// wantTitle demande une recherche du titre chez les indexeurs (titre débloqué).
+func (s *usenetSvc) wantTitle(k gateKey) {
+	if s == nil {
+		return
+	}
+	select {
+	case s.want <- k:
+	default:
+	}
+}
+
+// searchText transmet une recherche de Silo (texte libre).
+func (s *usenetSvc) searchText(q string) {
+	if s == nil {
+		return
+	}
+	select {
+	case s.texts <- q:
+	default:
+	}
+}
+
+func (s *usenetSvc) recent(key string, within time.Duration) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t, ok := s.st.Searched[key]; ok && time.Since(t) < within {
+		return true
+	}
+	s.st.Searched[key] = time.Now()
+	s.dirty = true
+	return false
+}
+
+func (s *usenetSvc) searchLoop() {
+	for {
+		select {
+		case k := <-s.want:
+			s.searchTitle(k)
+		case q := <-s.texts:
+			s.searchFree(q)
+		}
+		s.save()
+	}
+}
+
+func (s *usenetSvc) searchTitle(k gateKey) {
+	if s.recent("titre|"+k.String(), 24*time.Hour) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	total := 0
+	for _, ix := range s.cfg.Indexers {
+		cats, param, t := ix.MovieCats, ix.MovieID, "movie"
+		if k.series {
+			cats, param, t = ix.TVCats, ix.TVID, "tvsearch"
+		}
+		if cats == "" {
+			continue
+		}
+		p := url.Values{"t": {t}, "cat": {cats}}
+		switch param {
+		case "imdbid":
+			im := s.imdbOf(ctx, k)
+			if im == "" {
+				continue
+			}
+			p.Set("imdbid", strings.TrimPrefix(im, "tt"))
+		default:
+			p.Set("tmdbid", strconv.FormatInt(k.tmdb, 10))
+		}
+		items, err := s.query(ctx, ix, p)
+		if err != nil {
+			if !errors.Is(err, errBudget) {
+				log.Printf("usenet : recherche %s %v", k, err)
+			}
+			continue
+		}
+		// L'indexeur peut ignorer l'identifiant : ne garder que ce titre.
+		kept := items[:0]
+		for _, it := range items {
+			if r := s.refOf(ix, it, k.series); r != nil && r.TMDB == k.tmdb {
+				kept = append(kept, it)
+			}
+		}
+		n, _ := s.add(ix, kept, k.series)
+		total += n
+	}
+	if total > 0 {
+		log.Printf("usenet : recherche %s : %d releases", k, total)
+		notify(map[gateKey]bool{k: true})
+	}
+}
+
+// imdbOf : identifiant IMDb d'un titre (références connues, sinon base StreamFusion).
+func (s *usenetSvc) imdbOf(ctx context.Context, k gateKey) string {
+	s.mu.Lock()
+	for _, r := range s.byKey[k] {
+		if r.IMDB != "" {
+			s.mu.Unlock()
+			return r.IMDB
+		}
+	}
+	s.mu.Unlock()
+	conn, err := pgx.Connect(ctx, s.sffs.dsn)
+	if err != nil {
+		return ""
+	}
+	defer conn.Close(context.Background())
+	typ := "movie"
+	if k.series {
+		typ = "series"
+	}
+	var im string
+	_ = conn.QueryRow(ctx, `select imdb_id from torrent_items where type = $1 and tmdb_id = $2 and imdb_id like 'tt%' limit 1`, typ, k.tmdb).Scan(&im)
+	return im
+}
+
+// searchFree : recherche texte (Silo) ; les 5 premiers titres trouvés sont débloqués, comme la
+// recherche d'Ether met ses premiers résultats en tête de file.
+func (s *usenetSvc) searchFree(q string) {
+	q = strings.TrimSpace(q)
+	if len([]rune(fold(q))) < 4 || s.recent("texte|"+fold(q), 6*time.Hour) {
+		return
+	}
+	if !s.spend("tous", "recherche", s.cfg.SearchDaily) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	var order []gateKey
+	seen := map[gateKey]bool{}
+	for _, ix := range s.cfg.Indexers {
+		cats := strings.Trim(ix.MovieCats+","+ix.TVCats, ",")
+		items, err := s.query(ctx, ix, url.Values{"t": {"search"}, "q": {q}, "cat": {cats}, "limit": {"100"}})
+		if err != nil {
+			if !errors.Is(err, errBudget) {
+				log.Printf("usenet : recherche texte %v", err)
+			}
+			continue
+		}
+		for _, it := range items {
+			if r := s.refOf(ix, it, false); r != nil {
+				k := gateKey{series: r.Series, tmdb: r.TMDB}
+				if !seen[k] {
+					seen[k] = true
+					order = append(order, k)
+				}
+			}
+		}
+		s.add(ix, items, false)
+	}
+	unlocked := 0
+	for _, k := range order {
+		if unlocked >= searchUnlockLimit {
+			break
+		}
+		if gate.unlock(k, "recherche Usenet") {
+			unlocked++
+		}
+	}
+	touched := map[gateKey]bool{}
+	for _, k := range order {
+		touched[k] = true
+	}
+	notify(touched)
+	if len(order) > 0 {
+		log.Printf("usenet : recherche %q : %d titres, %d débloqués", q, len(order), unlocked)
+	}
+}
+
+// ---------------------------------------------------------------- lecture
+
+// playable : la version Usenet peut-elle être lue (pas retenue comme morte) ?
+func (s *usenetSvc) playable(v *version) bool {
+	return s != nil && !s.isDead(strings.TrimPrefix(v.infoHash, usenetPrefix))
+}
+
+func (s *usenetSvc) markDead(key, reason string) {
+	s.mu.Lock()
+	s.st.Dead[key] = usenetDead{At: time.Now().UTC(), Reason: reason}
+	s.dirty = true
+	s.mu.Unlock()
+	go s.save()
+}
+
+// resolve renvoie l'adresse WebDAV du fichier chez InfiniDysk, après y avoir confié le NZB si
+// besoin. C'est le seul endroit où un NZB est récupéré : à la lecture.
+func (s *usenetSvc) resolve(ctx context.Context, v *version) (string, error) {
+	if s == nil {
+		return "", errNotCached
+	}
+	key := strings.TrimPrefix(v.infoHash, usenetPrefix)
+	// Une seule récupération à la fois par release.
+	for {
+		s.mu.Lock()
+		ch, running := s.busy[key]
+		if !running {
+			ch = make(chan struct{})
+			s.busy[key] = ch
+			s.mu.Unlock()
+			break
+		}
+		s.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	defer func() {
+		s.mu.Lock()
+		close(s.busy[key])
+		delete(s.busy, key)
+		s.mu.Unlock()
+	}()
+
+	s.mu.Lock()
+	r := s.refs[key]
+	_, dead := s.st.Dead[key]
+	job := s.st.Jobs[key]
+	s.mu.Unlock()
+	if dead || r == nil {
+		return "", errNotCached
+	}
+	if job != nil {
+		if u, ok := s.fileURL(job, v); ok {
+			return u, nil
+		}
+	}
+	ix, ok := s.indexer(r.Indexer)
+	if !ok {
+		return "", errNotCached
+	}
+	if !s.grabAllowed(ix) {
+		log.Printf("usenet : %s : plafond de NZB atteint, autre version", v.id)
+		return "", errNotCached
+	}
+	t0 := time.Now()
+	nzb, err := s.fetchNZB(ctx, r)
+	if err != nil {
+		var perm permanentErr
+		if errors.As(err, &perm) {
+			s.markDead(key, err.Error())
+			return "", errNotCached
+		}
+		return "", err
+	}
+	job, err = s.importNZB(ctx, r, nzb)
+	if err != nil {
+		var perm permanentErr
+		if errors.As(err, &perm) {
+			log.Printf("usenet : %s : %v", v.id, err)
+			s.markDead(key, err.Error())
+			return "", errNotCached
+		}
+		return "", err
+	}
+	s.mu.Lock()
+	s.st.Jobs[key] = job
+	s.dirty = true
+	s.mu.Unlock()
+	go s.save()
+	u, ok := s.fileURL(job, v)
+	if !ok {
+		s.markDead(key, "aucun fichier vidéo pour cet épisode")
+		return "", errNotCached
+	}
+	log.Printf("usenet : %s (%s) prêt dans InfiniDysk en %s", v.id, r.Indexer, time.Since(t0).Round(100*time.Millisecond))
+	return u, nil
+}
+
+func (s *usenetSvc) indexer(name string) (usenetIndexer, bool) {
+	for _, ix := range s.cfg.Indexers {
+		if ix.Name == name {
+			return ix, true
+		}
+	}
+	return usenetIndexer{}, false
+}
+
+// grabAllowed : plafond sur 10 minutes (tous indexeurs) et budget quotidien de l'indexeur.
+func (s *usenetSvc) grabAllowed(ix usenetIndexer) bool {
+	s.mu.Lock()
+	now := time.Now()
+	kept := s.grabs[:0]
+	for _, t := range s.grabs {
+		if now.Sub(t) < 10*time.Minute {
+			kept = append(kept, t)
+		}
+	}
+	s.grabs = kept
+	if len(s.grabs) >= s.cfg.GrabsPer10Min {
+		s.mu.Unlock()
+		return false
+	}
+	s.grabs = append(s.grabs, now)
+	s.mu.Unlock()
+	return s.spend(ix.Name, "nzb", ix.DailyGrabs)
+}
+
+type permanentErr struct{ msg string }
+
+func (e permanentErr) Error() string { return e.msg }
+
+func (s *usenetSvc) fetchNZB(ctx context.Context, r *usenetRef) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.Link, nil)
+	if err != nil {
+		return nil, permanentErr{"lien du NZB invalide"}
+	}
+	req.Header.Set("User-Agent", "sffs")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("NZB %s : %w", r.Indexer, redactErr(err))
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 128<<20))
+	if err != nil {
+		return nil, fmt.Errorf("NZB %s : %w", r.Indexer, redactErr(err))
+	}
+	switch {
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
+		return nil, permanentErr{fmt.Sprintf("NZB retiré de %s (%d)", r.Indexer, resp.StatusCode)}
+	case resp.StatusCode != http.StatusOK:
+		return nil, fmt.Errorf("NZB %s : statut %d", r.Indexer, resp.StatusCode)
+	case !bytes.Contains(body[:min(len(body), 4096)], []byte("<nzb")):
+		return nil, fmt.Errorf("NZB %s : réponse qui n'est pas un NZB", r.Indexer)
+	}
+	return body, nil
+}
+
+var jobNameRe = regexp.MustCompile(`[^A-Za-z0-9._ -]+`)
+
+func (s *usenetSvc) sabURL(params url.Values) string {
+	params.Set("apikey", s.cfg.InfiniDysk.SABKey)
+	params.Set("output", "json")
+	return strings.TrimRight(s.cfg.InfiniDysk.URL, "/") + "/api?" + params.Encode()
+}
+
+// importNZB confie le NZB à InfiniDysk et attend que la tâche soit terminée (fichiers présentés).
+func (s *usenetSvc) importNZB(ctx context.Context, r *usenetRef, nzb []byte) (*usenetJob, error) {
+	name := strings.TrimSpace(jobNameRe.ReplaceAllString(strings.TrimSuffix(r.Name, pathExt(r.Name)), "."))
+	if name == "" {
+		name = "sffs-" + r.key()
+	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("name", name+".nzb")
+	_, _ = fw.Write(nzb)
+	_ = mw.Close()
+	u := s.sabURL(url.Values{"mode": {"addfile"}, "cat": {s.cfg.InfiniDysk.Category}, "nzbname": {name}})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u, &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("InfiniDysk : %w", redactErr(err))
+	}
+	var add struct {
+		Status bool     `json:"status"`
+		Error  *string  `json:"error"`
+		NZO    []string `json:"nzo_ids"`
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&add)
+	resp.Body.Close()
+	if err != nil || !add.Status || len(add.NZO) == 0 {
+		msg := "refus"
+		if add.Error != nil {
+			msg = *add.Error
+		}
+		return nil, fmt.Errorf("InfiniDysk : NZB refusé (%s)", msg)
+	}
+	nzo := add.NZO[0]
+	deadline := time.Now().Add(time.Duration(s.cfg.ImportTimeoutS) * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+		}
+		slot, err := s.historySlot(ctx, nzo)
+		if err != nil || slot == nil {
+			continue // encore dans la file d'InfiniDysk
+		}
+		switch strings.ToLower(slot.Status) {
+		case "completed":
+			dir := path.Base(slot.Storage)
+			files, err := s.listJob(dir)
+			if err != nil {
+				return nil, fmt.Errorf("InfiniDysk : dossier %s : %w", dir, err)
+			}
+			if len(files) == 0 {
+				return nil, permanentErr{"aucun fichier vidéo dans la release"}
+			}
+			return &usenetJob{NZO: nzo, Dir: dir, Files: files, At: time.Now().UTC()}, nil
+		case "failed":
+			return nil, permanentErr{"InfiniDysk : import échoué : " + slot.Fail}
+		}
+	}
+	return nil, fmt.Errorf("InfiniDysk : import trop long (%ds)", s.cfg.ImportTimeoutS)
+}
+
+type sabSlot struct {
+	NZO     string `json:"nzo_id"`
+	Status  string `json:"status"`
+	Storage string `json:"storage"`
+	Fail    string `json:"fail_message"`
+}
+
+func (s *usenetSvc) historySlot(ctx context.Context, nzo string) (*sabSlot, error) {
+	u := s.sabURL(url.Values{"mode": {"history"}, "category": {s.cfg.InfiniDysk.Category}, "limit": {"200"}})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, redactErr(err)
+	}
+	defer resp.Body.Close()
+	var h struct {
+		History struct {
+			Slots []sabSlot `json:"slots"`
+		} `json:"history"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&h); err != nil {
+		return nil, err
+	}
+	for i := range h.History.Slots {
+		if h.History.Slots[i].NZO == nzo {
+			return &h.History.Slots[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// listJob liste les fichiers vidéo d'une tâche (montage d'InfiniDysk).
+func (s *usenetSvc) listJob(dir string) (map[string]int64, error) {
+	base := filepath.Join(s.cfg.InfiniDysk.MountDir, "content", s.cfg.InfiniDysk.Category, dir)
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]int64{}
+	var biggest string
+	var bigSize int64
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || info.IsDir() {
+			continue
+		}
+		if info.Size() > bigSize {
+			biggest, bigSize = e.Name(), info.Size()
+		}
+		if videoExt[strings.ToLower(pathExt(e.Name()))] && !strings.Contains(strings.ToLower(e.Name()), "sample") {
+			files[e.Name()] = info.Size()
+		}
+	}
+	// Noms obfusqués (sans extension) : le plus gros fichier est la vidéo.
+	if len(files) == 0 && biggest != "" && bigSize > 50<<20 {
+		files[biggest] = bigSize
+	}
+	return files, nil
+}
+
+// pickJobFile : fichier de l'épisode demandé (pack), ou le plus gros (film, épisode seul).
+func pickJobFile(files map[string]int64, season, episode int) (string, bool) {
+	var best string
+	var bestSize int64
+	if episode > 0 && len(files) > 1 {
+		for f, n := range files {
+			if s, e, ok := parseEpisode(f); ok && s == season && e == episode && n > bestSize {
+				best, bestSize = f, n
+			}
+		}
+		// Pack sans le fichier de cet épisode : jamais un autre épisode à sa place.
+		return best, best != ""
+	}
+	for f, n := range files {
+		if n > bestSize {
+			best, bestSize = f, n
+		}
+	}
+	return best, best != ""
+}
+
+// fileURL : adresse WebDAV (avec identifiants) du fichier de la version, s'il est toujours présenté.
+func (s *usenetSvc) fileURL(job *usenetJob, v *version) (string, bool) {
+	f, ok := pickJobFile(job.Files, v.season, v.episode)
+	if !ok {
+		return "", false
+	}
+	local := filepath.Join(s.cfg.InfiniDysk.MountDir, "content", s.cfg.InfiniDysk.Category, job.Dir, f)
+	if _, err := os.Stat(local); err != nil {
+		return "", false // retiré d'InfiniDysk : NZB à reprendre
+	}
+	u, err := url.Parse(strings.TrimRight(s.cfg.InfiniDysk.URL, "/"))
+	if err != nil {
+		return "", false
+	}
+	u.User = url.UserPassword(s.cfg.InfiniDysk.DavUser, s.cfg.InfiniDysk.DavPassword)
+	u.Path = "/" + path.Join("content", s.cfg.InfiniDysk.Category, job.Dir, f)
+	return u.String(), true
+}

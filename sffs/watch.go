@@ -284,6 +284,23 @@ func (n *rootNode) watchLoop(wc watchConfig, wm int64, fps map[titleKey]titleFP,
 			}
 			m, s := gate.pending()
 			mids, sids, unlocked = append(mids, m...), append(sids, s...), true
+		case k := <-usenetTouched: // nouvelles releases Usenet (usenet.go)
+			seen := map[gateKey]bool{}
+			for more := true; more && len(seen) < 500; {
+				if !seen[k] {
+					seen[k] = true
+					if k.series {
+						sids = append(sids, k.tmdb)
+					} else {
+						mids = append(mids, k.tmdb)
+					}
+				}
+				select {
+				case k = <-usenetTouched:
+				default:
+					more = false
+				}
+			}
 		}
 		if !cfg.series {
 			sids = nil

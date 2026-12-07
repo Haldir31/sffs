@@ -122,6 +122,13 @@ func (r *resolver) cached(ctx context.Context, v *version) bool {
 		stats.playStatus(v.id, "cache", "", "")
 		return true
 	}
+	if isUsenet(v) { // lu à la demande par InfiniDysk, sauf release retenue comme morte
+		ok := usenet.playable(v)
+		if !ok {
+			stats.playStatus(v.id, "uncached", "", "")
+		}
+		return ok
+	}
 	if v.imdb == "" {
 		stats.playStatus(v.id, "no_imdb", "", "") // sans IMDb, pas de liste StreamFusion à consulter
 		return false

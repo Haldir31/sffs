@@ -306,6 +306,9 @@ var configDefs = []configDef{
 	{group: "Catalogue", name: "SFFS_TMDB", desc: "Films limités à ces identifiants TMDB (vide = tous)"},
 	{group: "Catalogue", name: "SFFS_SERIES_TMDB", desc: "Séries limitées à ces identifiants TMDB (vide = toutes)"},
 	{group: "Catalogue", name: "SFFS_TMDB_KEY", secret: true, desc: "Clé TMDB (épisodes de chaque saison)"},
+	{group: "Usenet", name: "SFFS_USENET", desc: "1 : releases Usenet des indexeurs (base tampon, NZB pris à la lecture et lu par InfiniDysk)"},
+	{group: "Usenet", name: "SFFS_USENET_CONFIG", desc: "Réglages Usenet : indexeurs, budgets, InfiniDysk (fichier 0600, secrets compris)"},
+	{group: "Usenet", name: "SFFS_USENET_STATE", desc: "Base des références Usenet et des releases confiées à InfiniDysk"},
 
 	{group: "Mises à jour", name: "SFFS_WATCH", def: "1m", desc: "Suivi des nouveautés de StreamFusion (0 = désactivé)"},
 	{group: "Mises à jour", name: "SFFS_RELOAD", def: "24h", desc: "Rechargement complet (0 = jamais)"},

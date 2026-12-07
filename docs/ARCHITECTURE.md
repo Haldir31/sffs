@@ -39,6 +39,21 @@
    identique à un torrent présenté), toujours « en cache », lus par `/playback/<config des listes>/alko/<id>`.
    Leur clé (`user.sf.served`) est `alko:<id>`. Ni le scan de Silo ni sffs ne contactent AllDebrid pour eux
    avant une lecture.
+6 ter. **Usenet** (`SFFS_USENET=1`, `usenet.go`). Sur le modèle de la veille d'Ether, sffs tient une base
+   « tampon » de releases Usenet (nom, taille, langues, TMDB/IMDb) lue chez les indexeurs Newznab :
+   veille toutes les `poll_minutes` jusqu'à la dernière release vue, quelques pages anciennes par jour,
+   recherche par identifiant quand un titre est débloqué et recherche texte depuis Silo (5 premiers titres
+   débloqués). Aucun NZB n'est récupéré pour remplir la base. Les releases deviennent des versions des
+   films et épisodes (packs de saison compris), mêlées aux torrents dans la sélection, avec au moins une
+   version Usenet par qualité quand il en existe une ; un titre connu seulement par Usenet obtient son
+   dossier (masqué en mode Alkodiques tant qu'il n'est pas débloqué, sauf `show_usenet_titles`).
+   **À l'armement seulement**, sffs récupère le NZB, le confie à InfiniDysk (API SABnzbd, catégorie dédiée
+   que Radarr et Sonarr ignorent), attend la tâche terminée puis lit le fichier par le WebDAV d'InfiniDysk.
+   La taille annoncée (release moins ~5 % de parité) est corrigée à l'armement et retenue. Budgets
+   quotidiens par indexeur (requêtes, NZB), plafond de NZB sur 10 minutes ; une release dont le NZB ou
+   l'import échoue est retenue comme morte (`user.sf.cached` = 0, Silo passe à une autre version).
+   Réglages et secrets dans `SFFS_USENET_CONFIG` (0600), base dans `SFFS_USENET_STATE` (0600, les liens
+   des NZB portent un jeton). Exemple : `docs/usenet.example.json`.
 7. **Mises à jour.** Chaque minute (`SFFS_WATCH`), sffs cherche les sources ajoutées ou modifiées dans
    StreamFusion, recharge seulement les titres concernés et met à jour l'arborescence **sans démonter**. Il
    repère les lignes par leur numéro de transaction Postgres (`xmin`), pas par `updated_at` : les torrents
@@ -93,6 +108,9 @@
 | `SFFS_PER_QUALITY` | Versions par qualité pour un film (`0` = pas de limite ; langue, année et doublons restent filtrés) | `5` |
 | `SFFS_TMDB` | Limiter aux films listés (IDs TMDB, tests) | tous |
 | `SFFS_SERIES` | Exposer aussi les séries | `0` |
+| `SFFS_USENET` | `1` : releases Usenet des indexeurs, NZB pris à la lecture et lu par InfiniDysk | `0` |
+| `SFFS_USENET_CONFIG` | Réglages Usenet (indexeurs, budgets, InfiniDysk), fichier 0600 | `<données>/usenet.json` |
+| `SFFS_USENET_STATE` | Base des références Usenet et des releases confiées à InfiniDysk | `<données>/usenet-state.json` |
 | `SFFS_SERIES_PER_QUALITY` | Versions par qualité et par épisode (`0` = pas de limite) | `2` |
 | `SFFS_REMUX` | `0` : écarter les REMUX (et ne plus en garder d'office) | `1` |
 | `SFFS_LIGHT` | `1` : garder les encodages légers (HDLight, 4KLight, UHDLight, mHD, miniHD, « BluRay.Light »…) | `0` |

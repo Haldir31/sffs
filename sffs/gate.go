@@ -192,6 +192,7 @@ func (g *titleGate) unlock(k gateKey, reason string) bool {
 	delete(g.hidden, k)
 	g.mu.Unlock()
 	g.save()
+	usenet.wantTitle(k) // ses releases Usenet aussi (usenet.go)
 	select {
 	case g.requests <- k:
 	default: // file pleine : le rechargement complet suivant le présentera
@@ -306,6 +307,7 @@ func (u *uiServer) unlockSearch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "q attendu", http.StatusBadRequest)
 		return
 	}
+	usenet.searchText(in.Q) // titres absents de StreamFusion : chez les indexeurs Usenet (usenet.go)
 	hits := gate.searchHidden(in.Q, searchUnlockLimit)
 	var unlocked []gateHit
 	for _, h := range hits {

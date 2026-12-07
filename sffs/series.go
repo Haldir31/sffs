@@ -223,10 +223,18 @@ func loadSeries(ctx context.Context, cfg config) ([]*show, error) {
 		return nil, err
 	}
 
+	// Releases Usenet (usenet.go), séries inconnues de StreamFusion comprises.
+	nzbs := usenet.showRefs(cfg.seriesTmdb)
+
 	tm := newTMDB(cfg)
 	ids := make([]int64, 0, len(byShow))
 	for id := range byShow {
 		ids = append(ids, id)
+	}
+	for id := range nzbs {
+		if _, ok := byShow[id]; !ok {
+			ids = append(ids, id)
+		}
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 
@@ -266,8 +274,8 @@ func loadSeries(ctx context.Context, cfg config) ([]*show, error) {
 		if info == nil || info.Missing || info.Name == "" {
 			continue
 		}
-		sh := buildShow(cfg, id, info, byShow[id], alko[id])
-		if sh != nil && !gate.allow(true, id, len(alko[id]) > 0, sh.dirName) {
+		sh := buildShow(cfg, id, info, byShow[id], alko[id], nzbs[id])
+		if sh != nil && !gate.allow(true, id, len(alko[id]) > 0 || (usenet.showTitles() && len(nzbs[id]) > 0), sh.dirName) {
 			continue // catalogue Alkodiques : masqué tant qu'il n'est pas débloqué (gate.go)
 		}
 		if sh != nil {
@@ -277,7 +285,7 @@ func loadSeries(ctx context.Context, cfg config) ([]*show, error) {
 	return out, nil
 }
 
-func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []alkoRow) *show {
+func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []alkoRow, nzbs []*usenetRef) *show {
 	name := cleanName(info.Name)
 	if info.Year > 0 {
 		name += fmt.Sprintf(" (%d)", info.Year)
@@ -365,6 +373,38 @@ func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []al
 			v.imdb = imdb
 			v.name = fmt.Sprintf("%s - S%02dE%02d - %s", cleanName(info.Name), r.season, r.episode, v.name)
 			cands[k] = append(cands[k], v)
+		}
+	}
+	// Releases Usenet : un épisode, ou chaque épisode de la saison pour un pack.
+	if imdb == "" {
+		for _, r := range nzbs {
+			if r.IMDB != "" {
+				imdb = r.IMDB
+				break
+			}
+		}
+	}
+	for _, r := range nzbs {
+		eps := []int{r.Episode}
+		size := estimatedFileSize(r.Size)
+		if r.Episode == 0 {
+			n := info.Seasons[r.Season]
+			if n == 0 {
+				continue
+			}
+			eps = eps[:0]
+			for e := 1; e <= n; e++ {
+				eps = append(eps, e)
+			}
+			size /= int64(n)
+		}
+		for _, e := range eps {
+			if v := usenetVersion(cfg, r, r.Season, e, size); v != nil {
+				v.imdb = imdb
+				v.name = fmt.Sprintf("%s - S%02dE%02d - %s", cleanName(info.Name), r.Season, e, v.name)
+				k := epKey{r.Season, e}
+				cands[k] = append(cands[k], v)
+			}
 		}
 	}
 	for k, vs := range cands {
