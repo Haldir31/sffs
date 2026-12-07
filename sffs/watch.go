@@ -265,7 +265,7 @@ func (n *rootNode) watchLoop(wc watchConfig, wm int64, fps map[titleKey]titleFP,
 		ctx := context.Background()
 		var mids, sids []int64
 		var err error
-		unlocked := false
+		unlocked, fromUsenet := false, false
 		select {
 		case <-tick.C:
 			var newWM int64
@@ -285,6 +285,7 @@ func (n *rootNode) watchLoop(wc watchConfig, wm int64, fps map[titleKey]titleFP,
 			m, s := gate.pending()
 			mids, sids, unlocked = append(mids, m...), append(sids, s...), true
 		case k := <-usenetTouched: // nouvelles releases Usenet (usenet.go)
+			fromUsenet = true
 			seen := map[gateKey]bool{}
 			for more := true; more && len(seen) < 500; {
 				if !seen[k] {
@@ -335,6 +336,9 @@ func (n *rootNode) watchLoop(wc watchConfig, wm int64, fps map[titleKey]titleFP,
 			if unlocked {
 				log.Printf("déblocage : %d films et %d séries -> %d fichiers ajoutés, %d dossiers (%s)",
 					len(mids), len(sids), added, len(changed), time.Since(t0).Round(time.Millisecond))
+			} else if fromUsenet && added+removed > 0 {
+				log.Printf("usenet : %d films et %d séries rechargés -> %d fichiers ajoutés, %d retirés, %d dossiers (%s)",
+					len(mids), len(sids), added, removed, len(changed), time.Since(t0).Round(time.Millisecond))
 			} else if added+removed > 0 {
 				log.Printf("surveillance : %d films et %d séries modifiés dans StreamFusion -> %d fichiers ajoutés, %d retirés, %d dossiers (%s)",
 					len(mids), len(sids), added, removed, len(changed), time.Since(t0).Round(time.Millisecond))
