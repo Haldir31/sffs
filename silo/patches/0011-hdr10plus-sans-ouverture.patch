@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 87e9bd66086fd5f6e29bee5f0bce6d638eec3187 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 06:23:38 +0000
-Subject: [PATCH 11/12] =?UTF-8?q?sffs=20:=20la=20t=C3=A2che=20HDR10+=20lit?=
+Subject: [PATCH 11/13] =?UTF-8?q?sffs=20:=20la=20t=C3=A2che=20HDR10+=20lit?=
  =?UTF-8?q?=20user.sf.probe=20au=20lieu=20d'ouvrir=20un=20fichier=20virtue?=
  =?UTF-8?q?l?=
 MIME-Version: 1.0
@@ -93,3 +93,6 @@ index 000000000..f39794e48
 +		t.Fatalf("fichier sffs sans attribut : ok=%v probed=%v, attendu ok sans probe", ok, probed)
 +	}
 +}
+-- 
+2.56.1
+

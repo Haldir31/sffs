@@ -1,0 +1,1019 @@
+From 16e841dff98ca4c44f756919442f9742ea7bce6f Mon Sep 17 00:00:00 2001
+From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 20:23:43 +0000
+Subject: [PATCH 13/13] sffs : bande originale dans les fiches (album Deezer,
+ lien Tunefind)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Les fiches de film, de série et d'épisode de Silo Web montrent une section
+« Bande originale » : un lien de recherche Tunefind (chansons par scène, sur
+leur site) et, quand il est trouvé, l'album de la bande originale sur Deezer
+(pochette, pistes, extraits de 30 s, lien d'écoute). Le serveur cherche
+l'album par l'API publique de Deezer (GET /api/v2/sffs/soundtrack) d'après le
+titre, le titre original, l'année et la saison, écarte reprises, versions
+piano, jeux et compilations « inspired », vérifie l'année et ne renvoie rien
+sous un score minimum ; les réponses sont gardées 24 h.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjz8ENRovRK1ZntjpaNw
+---
+ contracts/api/v2/openapi.json                 | 227 +++++++++++++
+ internal/apiv2/document.go                    |   1 +
+ internal/apiv2/sffs_soundtrack.go             |  77 +++++
+ internal/soundtrack/soundtrack.go             | 306 ++++++++++++++++++
+ internal/soundtrack/soundtrack_test.go        |  65 ++++
+ web/src/pages/ItemDetail/EpisodeContent.tsx   |  10 +
+ web/src/pages/ItemDetail/MovieContent.tsx     |   4 +
+ web/src/pages/ItemDetail/SeriesContent.tsx    |   4 +
+ .../components/SoundtrackSection.tsx          | 182 +++++++++++
+ 9 files changed, 876 insertions(+)
+ create mode 100644 internal/apiv2/sffs_soundtrack.go
+ create mode 100644 internal/soundtrack/soundtrack.go
+ create mode 100644 internal/soundtrack/soundtrack_test.go
+ create mode 100644 web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+
+diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
+index 60b09afd8..0d314e0ff 100644
+--- a/contracts/api/v2/openapi.json
++++ b/contracts/api/v2/openapi.json
+@@ -60735,6 +60735,87 @@
+         ],
+         "type": "object"
+       },
++      "SffsSoundtrack": {
++        "additionalProperties": false,
++        "properties": {
++          "album": {
++            "$ref": "#/components/schemas/SffsSoundtrackAlbum",
++            "description": "Absent when no soundtrack album is found"
++          },
++          "tunefind_url": {
++            "type": "string"
++          }
++        },
++        "required": [
++          "tunefind_url"
++        ],
++        "type": "object"
++      },
++      "SffsSoundtrackAlbum": {
++        "additionalProperties": false,
++        "properties": {
++          "artist": {
++            "type": "string"
++          },
++          "cover": {
++            "type": "string"
++          },
++          "link": {
++            "type": "string"
++          },
++          "source": {
++            "type": "string"
++          },
++          "title": {
++            "type": "string"
++          },
++          "tracks": {
++            "items": {
++              "$ref": "#/components/schemas/SffsSoundtrackTrack"
++            },
++            "type": "array"
++          },
++          "year": {
++            "format": "int64",
++            "type": "integer"
++          }
++        },
++        "required": [
++          "title",
++          "artist",
++          "link",
++          "source",
++          "tracks"
++        ],
++        "type": "object"
++      },
++      "SffsSoundtrackTrack": {
++        "additionalProperties": false,
++        "properties": {
++          "artist": {
++            "type": "string"
++          },
++          "duration": {
++            "format": "int64",
++            "type": "integer"
++          },
++          "link": {
++            "type": "string"
++          },
++          "preview": {
++            "type": "string"
++          },
++          "title": {
++            "type": "string"
++          }
++        },
++        "required": [
++          "title",
++          "artist",
++          "duration"
++        ],
++        "type": "object"
++      },
+       "Shuffle": {
+         "additionalProperties": false,
+         "properties": {
+@@ -250084,6 +250165,152 @@
+         "x-silo-service-backed": true
+       }
+     },
++    "/api/v2/sffs/soundtrack": {
++      "get": {
++        "operationId": "getSffsSoundtrack",
++        "parameters": [
++          {
++            "description": "Displayed title (the series title for a season or an episode)",
++            "explode": false,
++            "in": "query",
++            "name": "title",
++            "schema": {
++              "description": "Displayed title (the series title for a season or an episode)",
++              "maxLength": 300,
++              "minLength": 1,
++              "type": "string"
++            }
++          },
++          {
++            "explode": false,
++            "in": "query",
++            "name": "original_title",
++            "schema": {
++              "maxLength": 300,
++              "type": "string"
++            }
++          },
++          {
++            "description": "Release year; the season's year for a season or an episode",
++            "explode": false,
++            "in": "query",
++            "name": "year",
++            "schema": {
++              "description": "Release year; the season's year for a season or an episode",
++              "format": "int64",
++              "maximum": 3000,
++              "minimum": 0,
++              "type": "integer"
++            }
++          },
++          {
++            "description": "Season number; 0 for a film or a whole series",
++            "explode": false,
++            "in": "query",
++            "name": "season",
++            "schema": {
++              "description": "Season number; 0 for a film or a whole series",
++              "format": "int64",
++              "maximum": 500,
++              "minimum": 0,
++              "type": "integer"
++            }
++          }
++        ],
++        "responses": {
++          "200": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/SffsSoundtrack"
++                }
++              }
++            },
++            "description": "OK"
++          },
++          "400": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Bad Request"
++          },
++          "401": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Unauthorized"
++          },
++          "406": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Not Acceptable"
++          },
++          "422": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Unprocessable Entity"
++          },
++          "429": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Too Many Requests"
++          },
++          "500": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Internal Server Error"
++          },
++          "503": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Service Unavailable"
++          }
++        },
++        "security": [
++          {
++            "bearerAuth": []
++          }
++        ],
++        "summary": "Soundtrack album (Deezer) and Tunefind search link for a film, a series or a season.",
++        "tags": [
++          "catalog"
++        ],
++        "x-silo-class": "authenticated"
++      }
++    },
+     "/api/v2/shuffles": {
+       "post": {
+         "operationId": "createShuffle",
+diff --git a/internal/apiv2/document.go b/internal/apiv2/document.go
+index d1b13cecb..4da6143bc 100644
+--- a/internal/apiv2/document.go
++++ b/internal/apiv2/document.go
+@@ -623,6 +623,7 @@ func registerAll(reg *Registry) {
+ 	registerLibraryViews(reg)
+ 	registerPersonalCollections(reg)
+ 	registerAdminCollections(reg)
++	registerSffsSoundtrack(reg) // sffs : bande originale (sffs_soundtrack.go)
+ 	registerAdminSections(reg)
+ 	registerAdminPolicy(reg)
+ 	registerAdminTasks(reg)
+diff --git a/internal/apiv2/sffs_soundtrack.go b/internal/apiv2/sffs_soundtrack.go
+new file mode 100644
+index 000000000..d26dea62c
+--- /dev/null
++++ b/internal/apiv2/sffs_soundtrack.go
+@@ -0,0 +1,77 @@
++package apiv2
++
++// sffs : bande originale d'un film, d'une série ou d'un épisode pour les fiches de
++// Silo Web (album Deezer et lien de recherche Tunefind). Silo Web envoie les titres
++// et l'année qu'il affiche déjà ; rien n'est lu dans le catalogue.
++
++import (
++	"context"
++	"log/slog"
++	"net/http"
++	"strings"
++
++	"github.com/Silo-Server/silo-server/internal/soundtrack"
++)
++
++// SffsSoundtrackInput names the work shown on the detail page.
++type SffsSoundtrackInput struct {
++	Title         string `query:"title" minLength:"1" maxLength:"300" doc:"Displayed title (the series title for a season or an episode)"`
++	OriginalTitle string `query:"original_title" maxLength:"300"`
++	Year          int    `query:"year" minimum:"0" maximum:"3000" doc:"Release year; the season's year for a season or an episode"`
++	Season        int    `query:"season" minimum:"0" maximum:"500" doc:"Season number; 0 for a film or a whole series"`
++}
++
++// SffsSoundtrackTrack is one soundtrack album track. The API keeps its own
++// type names: huma names schemas after Go types, and Track/Album exist elsewhere.
++type SffsSoundtrackTrack struct {
++	Title    string `json:"title"`
++	Artist   string `json:"artist"`
++	Duration int    `json:"duration"`
++	Preview  string `json:"preview,omitempty"`
++	Link     string `json:"link,omitempty"`
++}
++
++// SffsSoundtrackAlbum is the soundtrack album found for a work.
++type SffsSoundtrackAlbum struct {
++	Title  string                `json:"title"`
++	Artist string                `json:"artist"`
++	Year   int                   `json:"year,omitempty"`
++	Cover  string                `json:"cover,omitempty"`
++	Link   string                `json:"link"`
++	Source string                `json:"source"`
++	Tracks []SffsSoundtrackTrack `json:"tracks"`
++}
++
++// SffsSoundtrack is the soundtrack panel of a detail page.
++type SffsSoundtrack struct {
++	TunefindURL string               `json:"tunefind_url"`
++	Album       *SffsSoundtrackAlbum `json:"album,omitempty" doc:"Absent when no soundtrack album is found"`
++}
++
++// SffsSoundtrackOutput wraps SffsSoundtrack.
++type SffsSoundtrackOutput struct{ Body SffsSoundtrack }
++
++var sffsSoundtrackFinder = soundtrack.New()
++
++func registerSffsSoundtrack(reg *Registry) {
++	Register(reg, Operation{Operation: humaOp(http.MethodGet, Prefix+"/sffs/soundtrack", "getSffsSoundtrack", "catalog",
++		"Soundtrack album (Deezer) and Tunefind search link for a film, a series or a season."), Class: ClassAuthenticated},
++		func(ctx context.Context, in *SffsSoundtrackInput) (*SffsSoundtrackOutput, error) {
++			title := strings.TrimSpace(in.Title)
++			out := &SffsSoundtrackOutput{Body: SffsSoundtrack{TunefindURL: soundtrack.TunefindURL(title)}}
++			album, err := sffsSoundtrackFinder.Find(ctx, soundtrack.Query{Titles: []string{in.OriginalTitle, title}, Year: in.Year, Season: in.Season})
++			if err != nil {
++				slog.WarnContext(ctx, "sffs: bande originale indisponible", "component", "api", "error", err)
++				return out, nil
++			}
++			if album != nil {
++				a := &SffsSoundtrackAlbum{Title: album.Title, Artist: album.Artist, Year: album.Year, Cover: album.Cover,
++					Link: album.Link, Source: album.Source, Tracks: make([]SffsSoundtrackTrack, 0, len(album.Tracks))}
++				for _, t := range album.Tracks {
++					a.Tracks = append(a.Tracks, SffsSoundtrackTrack(t))
++				}
++				out.Body.Album = a
++			}
++			return out, nil
++		})
++}
+diff --git a/internal/soundtrack/soundtrack.go b/internal/soundtrack/soundtrack.go
+new file mode 100644
+index 000000000..0ee056786
+--- /dev/null
++++ b/internal/soundtrack/soundtrack.go
+@@ -0,0 +1,306 @@
++// Package soundtrack finds the official soundtrack album of a film or a series
++// season on Deezer (public API, no key) for the detail pages of Silo Web.
++//
++// Only an album whose title contains the work's title is considered; titles
++// that look like covers, piano versions, games or "inspired by" compilations
++// are penalised, and the album's release year must sit next to the work's
++// (or the season's). Below a minimum score nothing is returned: no album is
++// better than the wrong one. Answers, empty ones included, are cached.
++package soundtrack
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/url"
++	"regexp"
++	"sort"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++	"unicode"
++
++	"golang.org/x/text/unicode/norm"
++)
++
++// Track is one album track.
++type Track struct {
++	Title    string `json:"title"`
++	Artist   string `json:"artist"`
++	Duration int    `json:"duration"`
++	Preview  string `json:"preview,omitempty"`
++	Link     string `json:"link,omitempty"`
++}
++
++// Album is the soundtrack album found for a work.
++type Album struct {
++	Title   string  `json:"title"`
++	Artist  string  `json:"artist"`
++	Year    int     `json:"year,omitempty"`
++	Cover   string  `json:"cover,omitempty"`
++	Link    string  `json:"link"`
++	Tracks  []Track `json:"tracks"`
++	Source  string  `json:"source"`
++	Matched string  `json:"matched"` // title the album was found by
++}
++
++// Query names the work: its titles (display, original), its year (the
++// season's for a season or an episode) and its season number (0 for a film
++// or a whole series).
++type Query struct {
++	Titles []string
++	Year   int
++	Season int
++}
++
++type entry struct {
++	at    time.Time
++	album *Album
++}
++
++// Finder searches Deezer and caches answers.
++type Finder struct {
++	HTTP  *http.Client
++	Base  string
++	TTL   time.Duration
++	mu    sync.Mutex
++	cache map[string]entry
++	sem   chan struct{}
++}
++
++// New returns a Finder with a 24 hour cache and at most two Deezer lookups at
++// a time.
++func New() *Finder {
++	return &Finder{HTTP: &http.Client{Timeout: 15 * time.Second}, Base: "https://api.deezer.com", TTL: 24 * time.Hour,
++		cache: map[string]entry{}, sem: make(chan struct{}, 2)}
++}
++
++func (q Query) key() string {
++	return strings.ToLower(strings.Join(q.Titles, "|")) + "#" + strconv.Itoa(q.Year) + "#" + strconv.Itoa(q.Season)
++}
++
++// Find returns the soundtrack album of the work, or nil when none is good enough.
++func (f *Finder) Find(ctx context.Context, q Query) (*Album, error) {
++	var titles []string
++	seen := map[string]bool{}
++	for _, t := range q.Titles {
++		if n := fold(t); n != "" && !seen[n] {
++			seen[n] = true
++			titles = append(titles, strings.TrimSpace(t))
++		}
++	}
++	if len(titles) == 0 {
++		return nil, nil
++	}
++	q.Titles = titles
++	k := q.key()
++	f.mu.Lock()
++	if e, ok := f.cache[k]; ok && time.Since(e.at) < f.TTL {
++		f.mu.Unlock()
++		return e.album, nil
++	}
++	f.mu.Unlock()
++	select {
++	case f.sem <- struct{}{}:
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	}
++	defer func() { <-f.sem }()
++	album, err := f.find(ctx, q)
++	if err != nil {
++		return nil, err
++	}
++	f.mu.Lock()
++	if len(f.cache) > 5000 {
++		f.cache = map[string]entry{}
++	}
++	f.cache[k] = entry{at: time.Now(), album: album}
++	f.mu.Unlock()
++	return album, nil
++}
++
++var (
++	reKeyword = regexp.MustCompile(`soundtrack|motion picture|original score|music from|bande originale|\bbof\b|\bost\b|original series|score`)
++	reBad     = regexp.MustCompile(`piano|cover|tribute|lullab|karaoke|orchestra plays|inspired|8 ?bit|ringtone|guitar|\bgame\b|remix|unofficial|songs from|\bhits\b`)
++	reSeason  = regexp.MustCompile(`\bseason (\d+)\b|\bsaison (\d+)\b`)
++	stopWords = map[string]bool{}
++)
++
++func init() {
++	for _, w := range strings.Fields("the a an of from le la les du de des original music film movie series season saison tv vol volume edition deluxe expanded complete official du film serie bande originale") {
++		stopWords[w] = true
++	}
++}
++
++// fold lowercases, strips accents and keeps letters and digits, single-spaced.
++func fold(s string) string {
++	var b strings.Builder
++	space := false
++	for _, r := range norm.NFD.String(strings.ToLower(s)) {
++		switch {
++		case unicode.Is(unicode.Mn, r):
++		case unicode.IsLetter(r) || unicode.IsDigit(r):
++			if space && b.Len() > 0 {
++				b.WriteByte(' ')
++			}
++			b.WriteRune(r)
++			space = false
++		default:
++			space = true
++		}
++	}
++	return b.String()
++}
++
++type dzArtist struct {
++	Name string `json:"name"`
++}
++
++type dzAlbum struct {
++	ID          int64    `json:"id"`
++	Title       string   `json:"title"`
++	Link        string   `json:"link"`
++	Cover       string   `json:"cover_medium"`
++	RecordType  string   `json:"record_type"`
++	Artist      dzArtist `json:"artist"`
++	ReleaseDate string   `json:"release_date"`
++	Tracks      struct {
++		Data []struct {
++			Title    string   `json:"title"`
++			Duration int      `json:"duration"`
++			Preview  string   `json:"preview"`
++			Link     string   `json:"link"`
++			Artist   dzArtist `json:"artist"`
++		} `json:"data"`
++	} `json:"tracks"`
++}
++
++func (f *Finder) get(ctx context.Context, path string, out any) error {
++	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.Base+path, nil)
++	if err != nil {
++		return err
++	}
++	req.Header.Set("User-Agent", "silo-soundtrack")
++	resp, err := f.HTTP.Do(req)
++	if err != nil {
++		return err
++	}
++	defer resp.Body.Close()
++	if resp.StatusCode != http.StatusOK {
++		return fmt.Errorf("deezer: status %d", resp.StatusCode)
++	}
++	return json.NewDecoder(resp.Body).Decode(out)
++}
++
++type candidate struct {
++	score   float64
++	album   dzAlbum
++	matched string
++}
++
++// score rates a search hit against one title (no release year yet).
++func score(a dzAlbum, title string, season int) (float64, bool) {
++	at, nt := fold(a.Title), fold(title)
++	if nt == "" || !strings.Contains(at, nt) {
++		return 0, false
++	}
++	s := 10.0
++	if reKeyword.MatchString(at) {
++		s += 10
++	}
++	if reBad.MatchString(at) || reBad.MatchString(fold(a.Artist.Name)) {
++		s -= 15
++	}
++	if a.RecordType == "single" {
++		s -= 8
++	}
++	if m := reSeason.FindStringSubmatch(at); m != nil {
++		n, _ := strconv.Atoi(m[1] + m[2])
++		switch {
++		case season > 0 && n == season:
++			s += 8
++		default:
++			s -= 6
++		}
++	}
++	for _, w := range strings.Fields(strings.Replace(at, nt, " ", 1)) {
++		if !reKeyword.MatchString(w) && !stopWords[w] && !reSeason.MatchString(w) {
++			s -= 3 // words that are neither the title nor soundtrack wording
++		}
++	}
++	return s, true
++}
++
++const minScore = 15
++
++func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
++	var cands []candidate
++	seen := map[int64]bool{}
++	for _, t := range q.Titles {
++		queries := []string{t + " soundtrack", t + " original motion picture soundtrack", t + " bande originale"}
++		if q.Season > 0 {
++			queries = append([]string{fmt.Sprintf("%s season %d soundtrack", t, q.Season)}, queries...)
++		}
++		for _, qs := range queries {
++			var res struct {
++				Data []dzAlbum `json:"data"`
++			}
++			if err := f.get(ctx, "/search/album?limit=15&q="+url.QueryEscape(qs), &res); err != nil {
++				return nil, err
++			}
++			for _, a := range res.Data {
++				if seen[a.ID] {
++					continue
++				}
++				seen[a.ID] = true
++				if s, ok := score(a, t, q.Season); ok {
++					cands = append(cands, candidate{score: s, album: a, matched: t})
++				}
++			}
++		}
++	}
++	sort.SliceStable(cands, func(i, j int) bool { return cands[i].score > cands[j].score })
++	var best *candidate
++	var bestAlbum dzAlbum
++	for i := range cands {
++		if i >= 6 {
++			break
++		}
++		c := &cands[i]
++		var full dzAlbum
++		if err := f.get(ctx, "/album/"+strconv.FormatInt(c.album.ID, 10), &full); err != nil {
++			return nil, err
++		}
++		year, _ := strconv.Atoi(strings.SplitN(full.ReleaseDate, "-", 2)[0])
++		if q.Year > 0 && year > 0 {
++			switch d := year - q.Year; {
++			case d >= -1 && d <= 1:
++				c.score += 8
++			case d < -1:
++				c.score -= 20
++			default:
++				c.score -= min(20, 2*float64(d))
++			}
++		}
++		if c.score >= minScore && (best == nil || c.score > best.score) {
++			best, bestAlbum = c, full
++		}
++	}
++	if best == nil {
++		return nil, nil
++	}
++	year, _ := strconv.Atoi(strings.SplitN(bestAlbum.ReleaseDate, "-", 2)[0])
++	out := &Album{Title: bestAlbum.Title, Artist: bestAlbum.Artist.Name, Year: year, Cover: bestAlbum.Cover,
++		Link: bestAlbum.Link, Source: "Deezer", Matched: best.matched, Tracks: []Track{}}
++	for _, t := range bestAlbum.Tracks.Data {
++		out.Tracks = append(out.Tracks, Track{Title: t.Title, Artist: t.Artist.Name, Duration: t.Duration, Preview: t.Preview, Link: t.Link})
++	}
++	return out, nil
++}
++
++// TunefindURL links a work to Tunefind's own search (its pages need a browser).
++func TunefindURL(title string) string {
++	return "https://www.tunefind.com/search/site?q=" + url.QueryEscape(strings.TrimSpace(title))
++}
+diff --git a/internal/soundtrack/soundtrack_test.go b/internal/soundtrack/soundtrack_test.go
+new file mode 100644
+index 000000000..4555777ed
+--- /dev/null
++++ b/internal/soundtrack/soundtrack_test.go
+@@ -0,0 +1,65 @@
++package soundtrack
++
++import (
++	"context"
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++)
++
++func fakeDeezer(t *testing.T, albums map[string]dzAlbum, search []dzAlbum) *httptest.Server {
++	t.Helper()
++	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		switch {
++		case r.URL.Path == "/search/album":
++			_ = json.NewEncoder(w).Encode(map[string]any{"data": search})
++		case strings.HasPrefix(r.URL.Path, "/album/"):
++			_ = json.NewEncoder(w).Encode(albums[strings.TrimPrefix(r.URL.Path, "/album/")])
++		default:
++			http.NotFound(w, r)
++		}
++	}))
++}
++
++func TestFindPicksOfficialSoundtrackOfTheRightYear(t *testing.T) {
++	game := dzAlbum{ID: 1, Title: "Interstellar Prime (Original Game Soundtrack)", RecordType: "album", Artist: dzArtist{"X"}, ReleaseDate: "2020-04-02"}
++	film := dzAlbum{ID: 2, Title: "Interstellar (Original Motion Picture Soundtrack)", RecordType: "album", Artist: dzArtist{"Hans Zimmer"}, ReleaseDate: "2014-11-18"}
++	film.Tracks.Data = append(film.Tracks.Data, struct {
++		Title    string   `json:"title"`
++		Duration int      `json:"duration"`
++		Preview  string   `json:"preview"`
++		Link     string   `json:"link"`
++		Artist   dzArtist `json:"artist"`
++	}{Title: "Cornfield Chase", Duration: 126, Artist: dzArtist{"Hans Zimmer"}})
++	srv := fakeDeezer(t, map[string]dzAlbum{"1": game, "2": film}, []dzAlbum{game, film})
++	defer srv.Close()
++	f := New()
++	f.Base = srv.URL
++	a, err := f.Find(context.Background(), Query{Titles: []string{"Interstellar"}, Year: 2014})
++	if err != nil || a == nil || a.Artist != "Hans Zimmer" || a.Year != 2014 || len(a.Tracks) != 1 {
++		t.Fatalf("album = %+v, err = %v", a, err)
++	}
++}
++
++func TestFindReturnsNothingRatherThanACover(t *testing.T) {
++	cover := dzAlbum{ID: 3, Title: "Una Mattina (From \"The Intouchables\") [Piano Version]", RecordType: "single", Artist: dzArtist{"Y"}, ReleaseDate: "2024-12-30"}
++	srv := fakeDeezer(t, map[string]dzAlbum{"3": cover}, []dzAlbum{cover})
++	defer srv.Close()
++	f := New()
++	f.Base = srv.URL
++	if a, err := f.Find(context.Background(), Query{Titles: []string{"Intouchables", "The Intouchables"}, Year: 2011}); err != nil || a != nil {
++		t.Fatalf("album = %+v, err = %v", a, err)
++	}
++}
++
++func TestSeasonMatters(t *testing.T) {
++	s1 := dzAlbum{Title: "The Last of Us: Season 1 (Soundtrack from the HBO Original Series)", RecordType: "album"}
++	s2 := dzAlbum{Title: "The Last of Us: Season 2 (Soundtrack from the HBO Original Series)", RecordType: "album"}
++	a, _ := score(s1, "The Last of Us", 2)
++	b, _ := score(s2, "The Last of Us", 2)
++	if b <= a {
++		t.Fatalf("season 2 album %v should beat season 1 album %v", b, a)
++	}
++}
+diff --git a/web/src/pages/ItemDetail/EpisodeContent.tsx b/web/src/pages/ItemDetail/EpisodeContent.tsx
+index 2a714b6c1..b76bdf1ee 100644
+--- a/web/src/pages/ItemDetail/EpisodeContent.tsx
++++ b/web/src/pages/ItemDetail/EpisodeContent.tsx
+@@ -1,3 +1,4 @@
++import SoundtrackSection from "./components/SoundtrackSection";
+ import { useCallback, useMemo, useState } from "react";
+ import { episodeAirDateLabel, episodeSubtitle } from "@/lib/episodeCardLabels";
+ import { useLocation, useNavigate } from "react-router";
+@@ -488,6 +489,15 @@ export default function EpisodeContent({
+         )}
+ 
+         {item.crew && item.crew.length > 0 && <CrewList crew={item.crew} />}
++
++        {/* sffs : bande originale de la saison */}
++        {item.series_title && (
++          <SoundtrackSection
++            title={item.series_title}
++            year={item.air_date?.slice(0, 4)}
++            season={item.season_number ?? undefined}
++          />
++        )}
+       </div>
+       {canCurateMetadata && editOpen && (
+         <ItemMetadataDialogLoader item={item} onClose={() => setEditOpen(false)} />
+diff --git a/web/src/pages/ItemDetail/MovieContent.tsx b/web/src/pages/ItemDetail/MovieContent.tsx
+index d8029127e..2a91fd437 100644
+--- a/web/src/pages/ItemDetail/MovieContent.tsx
++++ b/web/src/pages/ItemDetail/MovieContent.tsx
+@@ -27,6 +27,7 @@ import DetailLayout, { DetailSection } from "./DetailLayout";
+ import { useOnViewTranslation } from "@/hooks/useOnViewTranslation";
+ import MetadataBadges from "./components/MetadataBadges";
+ import TrailersSection from "./components/TrailersSection";
++import SoundtrackSection from "./components/SoundtrackSection";
+ import ExtrasSection from "./components/ExtrasSection";
+ import QualityBadges from "./components/QualityBadges";
+ import ScoreRow from "./components/ScoreRow";
+@@ -423,6 +424,9 @@ export default function MovieContent({
+ 
+       {item.videos && item.videos.length > 0 && <TrailersSection videos={item.videos} />}
+ 
++      {/* sffs : bande originale */}
++      <SoundtrackSection title={title} originalTitle={item.original_title} year={item.year} />
++
+       <MovieBoxSetRow contentId={item.content_id} libraryId={libraryId} />
+ 
+       <ItemCollectionsRow contentId={item.content_id} libraryId={libraryId} />
+diff --git a/web/src/pages/ItemDetail/SeriesContent.tsx b/web/src/pages/ItemDetail/SeriesContent.tsx
+index 074f3a597..839e88c22 100644
+--- a/web/src/pages/ItemDetail/SeriesContent.tsx
++++ b/web/src/pages/ItemDetail/SeriesContent.tsx
+@@ -32,6 +32,7 @@ import SeasonEpisodeGrid from "./components/SeasonEpisodeGrid";
+ import { useEpisodePlaybackList } from "./useEpisodePlaybackList";
+ import MetadataBadges from "./components/MetadataBadges";
+ import TrailersSection from "./components/TrailersSection";
++import SoundtrackSection from "./components/SoundtrackSection";
+ import ExtrasSection from "./components/ExtrasSection";
+ import ScoreRow from "./components/ScoreRow";
+ import HeroCrewLine from "./components/HeroCrewLine";
+@@ -358,6 +359,9 @@ export default function SeriesContent({
+ 
+       {item.videos && item.videos.length > 0 && <TrailersSection videos={item.videos} />}
+ 
++      {/* sffs : bande originale */}
++      <SoundtrackSection title={title} originalTitle={item.original_title} year={firstYear} />
++
+       {((item.cast?.length ?? 0) > 0 || crewGroups.some((g) => g.members.length > 0)) && (
+         <DetailSection title={t("web.detail.sections.castAndCrew")}>
+           <CastCarousel cast={item.cast ?? []} crewGroups={crewGroups} limit={12} prefetchPeople />
+diff --git a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+new file mode 100644
+index 000000000..3b3602eef
+--- /dev/null
++++ b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+@@ -0,0 +1,182 @@
++import { useEffect, useRef, useState } from "react";
++import { useQuery } from "@tanstack/react-query";
++import { ExternalLink, Music, Pause, Play } from "lucide-react";
++import { getAccessToken, getDeviceHeaders } from "@/api/client";
++import { THEME_MUSIC_INTERRUPT_EVENT } from "@/lib/themeMusic";
++
++// sffs : bande originale d'un film, d'une série ou d'une saison (album Deezer
++// trouvé par le serveur, lien de recherche Tunefind). Textes en français : la
++// section n'existe que sur ce serveur.
++
++interface SoundtrackTrack {
++  title: string;
++  artist: string;
++  duration: number;
++  preview?: string;
++  link?: string;
++}
++
++interface SoundtrackAlbum {
++  title: string;
++  artist: string;
++  year?: number;
++  cover?: string;
++  link: string;
++  tracks: SoundtrackTrack[];
++}
++
++interface SoundtrackResponse {
++  tunefind_url: string;
++  album?: SoundtrackAlbum | null;
++}
++
++interface SoundtrackSectionProps {
++  title: string;
++  originalTitle?: string;
++  year?: number | string;
++  season?: number;
++}
++
++const COLLAPSED_TRACKS = 10;
++
++async function fetchSoundtrack(
++  q: Record<string, string>,
++  signal: AbortSignal,
++): Promise<SoundtrackResponse | null> {
++  const headers: Record<string, string> = { ...getDeviceHeaders() };
++  const token = getAccessToken();
++  if (token) headers.Authorization = `Bearer ${token}`;
++  const r = await fetch(`/api/v2/sffs/soundtrack?${new URLSearchParams(q)}`, { headers, signal });
++  if (!r.ok) return null;
++  return (await r.json()) as SoundtrackResponse;
++}
++
++function duration(s: number): string {
++  const m = Math.floor(s / 60);
++  return `${m}:${String(s % 60).padStart(2, "0")}`;
++}
++
++export default function SoundtrackSection({ title, originalTitle, year, season }: SoundtrackSectionProps) {
++  const y = year ? String(year).slice(0, 4) : "";
++  const q: Record<string, string> = { title };
++  if (originalTitle && originalTitle !== title) q.original_title = originalTitle;
++  if (y && /^\d{4}$/.test(y)) q.year = y;
++  if (season && season > 0) q.season = String(season);
++
++  const { data } = useQuery({
++    queryKey: ["sffs-soundtrack", q],
++    queryFn: ({ signal }) => fetchSoundtrack(q, signal),
++    enabled: !!title,
++    staleTime: 6 * 3600_000,
++    retry: false,
++  });
++
++  const audio = useRef<HTMLAudioElement | null>(null);
++  const [playing, setPlaying] = useState<string | null>(null);
++  const [expanded, setExpanded] = useState(false);
++
++  useEffect(() => () => audio.current?.pause(), []);
++
++  if (!data) return null;
++  const album = data.album;
++
++  const toggle = (url: string) => {
++    if (!audio.current) {
++      audio.current = new Audio();
++      audio.current.addEventListener("ended", () => setPlaying(null));
++    }
++    if (playing === url) {
++      audio.current.pause();
++      setPlaying(null);
++      return;
++    }
++    document.dispatchEvent(new Event(THEME_MUSIC_INTERRUPT_EVENT));
++    audio.current.src = url;
++    void audio.current.play().catch(() => setPlaying(null));
++    setPlaying(url);
++  };
++
++  const tracks = album?.tracks ?? [];
++  const shown = expanded ? tracks : tracks.slice(0, COLLAPSED_TRACKS);
++
++  return (
++    <div>
++      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
++        <h2 className="text-xl font-semibold tracking-tight">
++          Bande originale{season && season > 0 ? ` · saison ${season}` : ""}
++        </h2>
++        <a
++          href={data.tunefind_url}
++          target="_blank"
++          rel="noopener noreferrer"
++          className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-sm"
++        >
++          <Music className="h-4 w-4" aria-hidden="true" />
++          Chansons du film ou de l'épisode sur Tunefind
++          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
++        </a>
++      </div>
++      {album ? (
++        <div className="flex flex-col gap-5 sm:flex-row">
++          {album.cover && (
++            <img
++              src={album.cover}
++              alt=""
++              loading="lazy"
++              className="h-36 w-36 shrink-0 rounded-md object-cover shadow"
++            />
++          )}
++          <div className="min-w-0 flex-1">
++            <p className="font-medium">{album.title}</p>
++            <p className="text-muted-foreground text-sm">
++              {album.artist}
++              {album.year ? ` · ${album.year}` : ""} ·{" "}
++              <a href={album.link} target="_blank" rel="noopener noreferrer" className="hover:text-foreground underline">
++                Écouter sur Deezer
++              </a>
++            </p>
++            <ol className="mt-3 divide-y divide-white/5">
++              {shown.map((t, i) => (
++                <li key={`${i}-${t.title}`} className="flex items-center gap-3 py-1.5 text-sm">
++                  <span className="text-muted-foreground w-6 text-end tabular-nums">{i + 1}</span>
++                  {t.preview ? (
++                    <button
++                      type="button"
++                      onClick={() => toggle(t.preview!)}
++                      className="hover:bg-muted inline-flex h-7 w-7 items-center justify-center rounded-full"
++                      aria-label={playing === t.preview ? `Pause : ${t.title}` : `Écouter un extrait : ${t.title}`}
++                    >
++                      {playing === t.preview ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
++                    </button>
++                  ) : (
++                    <span className="h-7 w-7" />
++                  )}
++                  <span className="min-w-0 flex-1 truncate">
++                    {t.title}
++                    {t.artist && t.artist !== album.artist && (
++                      <span className="text-muted-foreground"> · {t.artist}</span>
++                    )}
++                  </span>
++                  <span className="text-muted-foreground tabular-nums">{duration(t.duration)}</span>
++                </li>
++              ))}
++            </ol>
++            {tracks.length > COLLAPSED_TRACKS && (
++              <button
++                type="button"
++                onClick={() => setExpanded(!expanded)}
++                className="text-muted-foreground hover:text-foreground mt-2 text-sm underline"
++              >
++                {expanded ? "Moins de pistes" : `Voir les ${tracks.length} pistes`}
++              </button>
++            )}
++          </div>
++        </div>
++      ) : (
++        <p className="text-muted-foreground text-sm">
++          Aucun album de bande originale trouvé sur Deezer pour ce titre.
++        </p>
++      )}
++    </div>
++  );
++}
+-- 
+2.56.1
+

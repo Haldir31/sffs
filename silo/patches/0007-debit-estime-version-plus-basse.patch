@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 5738663437665020a7a9835e260f4f258a21c49e Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 05:13:52 +0000
-Subject: [PATCH 07/12] =?UTF-8?q?sffs=20:=20d=C3=A9bit=20estim=C3=A9=20pou?=
+Subject: [PATCH 07/13] =?UTF-8?q?sffs=20:=20d=C3=A9bit=20estim=C3=A9=20pou?=
  =?UTF-8?q?r=20la=20version=20plus=20basse=20du=20menu=20des=20qualit?=
  =?UTF-8?q?=C3=A9s?=
 MIME-Version: 1.0
@@ -80,3 +80,6 @@ index 4c486f2ef..5d91430da 100644
  		qualities = append(qualities, AvailableQualityV3{
  			Label:       label,
  			DisplayName: label,
+-- 
+2.56.1
+

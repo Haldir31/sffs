@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 7cfb78a3edaddeea2e761f9047bf00e707161c97 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Wed, 28 Oct 2026 11:23:04 +0000
-Subject: [PATCH 08/12] =?UTF-8?q?sffs=20:=20une=20version=20hors=20cache?=
+Subject: [PATCH 08/13] =?UTF-8?q?sffs=20:=20une=20version=20hors=20cache?=
  =?UTF-8?q?=20n'est=20plus=20annonc=C3=A9e=20comme=20ab=C3=AEm=C3=A9e?=
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -66,7 +66,7 @@ index b9a938bd7..cfe1ffd0a 100644
  		return false
 diff --git a/internal/playback/sf_not_cached.go b/internal/playback/sf_not_cached.go
 new file mode 100644
-index 000000000..bd48a34e8
+index 000000000..04dc0b3f9
 --- /dev/null
 +++ b/internal/playback/sf_not_cached.go
 @@ -0,0 +1,10 @@
@@ -122,7 +122,7 @@ index 000000000..a86dd8de5
 +	}
 +}
 diff --git a/web/src/player/playback-errors.ts b/web/src/player/playback-errors.ts
-index aadd8a2cf..3c997ef1f 100644
+index aadd8a2cf..4756c3d9e 100644
 --- a/web/src/player/playback-errors.ts
 +++ b/web/src/player/playback-errors.ts
 @@ -39,6 +39,14 @@ export function describePlanTerminal(terminal: TerminalV3): PlaybackPolicyErrorD
@@ -140,3 +140,6 @@ index aadd8a2cf..3c997ef1f 100644
      case "source_metadata_incomplete":
        return {
          title: t("web.player.error.sourceMetadataIncomplete.title"),
+-- 
+2.56.1
+
