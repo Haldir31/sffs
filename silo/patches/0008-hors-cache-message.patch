@@ -79,7 +79,7 @@ index 000000000..bd48a34e8
 +
 +// TerminalSourceNotCachedMessageV3 est le message affiché par les clients qui ne connaissent pas
 +// le code (application web, applications natives : repli sur terminal.message).
-+const TerminalSourceNotCachedMessageV3 = "Aucune version de ce titre n'est disponible chez AllDebrid pour le moment. Réessayez plus tard ou choisissez un autre titre."
++const TerminalSourceNotCachedMessageV3 = "Aucune version de ce titre n'est lisible pour le moment. Réessayez plus tard ou choisissez un autre titre."
 diff --git a/internal/playback/sf_not_cached_test.go b/internal/playback/sf_not_cached_test.go
 new file mode 100644
 index 000000000..a86dd8de5
@@ -130,12 +130,12 @@ index aadd8a2cf..3c997ef1f 100644
          message: t("web.player.error.sourceUnreadable.message"),
        };
 +    case "source_not_cached":
-+      // sffs : aucune version prête chez le débrideur (le fichier n'est pas abîmé).
++      // sffs : aucune source prête (débrideur, Usenet) ; le fichier n'est pas abîmé.
 +      return {
 +        title: "Indisponible pour le moment",
 +        message:
 +          terminal.message?.trim() ||
-+          "Aucune version de ce titre n'est disponible chez AllDebrid pour le moment. Réessayez plus tard.",
++          "Aucune version de ce titre n'est lisible pour le moment. Réessayez plus tard ou choisissez un autre titre.",
 +      };
      case "source_metadata_incomplete":
        return {
