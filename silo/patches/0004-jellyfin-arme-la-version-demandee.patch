@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 7e3bb3ad94cc0801bb7120af11a16a22d76bc9e3 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Mon, 26 Oct 2026 13:59:25 +0000
 Subject: [PATCH 04/12] =?UTF-8?q?sffs=20:=20l'API=20Jellyfin=20arme=20la?=
@@ -13,7 +13,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 20 insertions(+)
 
 diff --git a/internal/jellycompat/handlers_playback.go b/internal/jellycompat/handlers_playback.go
-index 381131b91..0c5d18aa1 100644
+index 5cca58f3b..2722e8cee 100644
 --- a/internal/jellycompat/handlers_playback.go
 +++ b/internal/jellycompat/handlers_playback.go
 @@ -46,6 +46,7 @@ import (
@@ -24,7 +24,7 @@ index 381131b91..0c5d18aa1 100644
  	"github.com/Silo-Server/silo-server/internal/streamlocation"
  	"github.com/Silo-Server/silo-server/internal/streamtoken"
  	"github.com/Silo-Server/silo-server/internal/subtitles"
-@@ -2497,6 +2498,7 @@ func (h *PlaybackHandler) HandlePlaybackInfo(w http.ResponseWriter, r *http.Requ
+@@ -2507,6 +2508,7 @@ func (h *PlaybackHandler) HandlePlaybackInfo(w http.ResponseWriter, r *http.Requ
  	if req.MediaSourceID == "" {
  		req.MediaSourceID = pathMediaSourceID
  	}
@@ -32,7 +32,7 @@ index 381131b91..0c5d18aa1 100644
  	req.serverBitrateCapKbps, err = h.serverBitrateCap(r.Context(), session)
  	if err != nil {
  		writeError(w, http.StatusServiceUnavailable, "PlaybackUnavailable", "The server could not resolve the stream bitrate limit")
-@@ -4729,3 +4731,21 @@ func compatSubtitleProfileFormat(codec string) string {
+@@ -4739,3 +4741,21 @@ func compatSubtitleProfileFormat(codec string) string {
  		return strings.ToLower(strings.TrimSpace(codec))
  	}
  }
