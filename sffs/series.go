@@ -267,6 +267,9 @@ func loadSeries(ctx context.Context, cfg config) ([]*show, error) {
 			continue
 		}
 		sh := buildShow(cfg, id, info, byShow[id], alko[id])
+		if sh != nil && !gate.allow(true, id, len(alko[id]) > 0, sh.dirName) {
+			continue // catalogue Alkodiques : masqué tant qu'il n'est pas débloqué (gate.go)
+		}
 		if sh != nil {
 			out = append(out, sh)
 		}

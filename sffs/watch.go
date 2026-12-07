@@ -259,15 +259,32 @@ func changedSince(ctx context.Context, dsn string, wm int64, fps map[titleKey]ti
 // watchLoop : surveillance minute par minute, rechargement ciblé et scans Silo ciblés.
 func (n *rootNode) watchLoop(wc watchConfig, wm int64, fps map[titleKey]titleFP, silo *siloNotifier) {
 	cfg := n.st.cfg
-	for range time.Tick(wc.every) {
+	tick := time.NewTicker(wc.every)
+	defer tick.Stop()
+	for {
 		ctx := context.Background()
-		mids, sids, newWM, err := changedSince(ctx, cfg.dsn, wm, fps)
-		stats.noteWatchRun(err)
-		if err != nil {
-			log.Printf("surveillance : %v", err)
-			continue
+		var mids, sids []int64
+		var err error
+		unlocked := false
+		select {
+		case <-tick.C:
+			var newWM int64
+			mids, sids, newWM, err = changedSince(ctx, cfg.dsn, wm, fps)
+			stats.noteWatchRun(err)
+			if err != nil {
+				log.Printf("surveillance : %v", err)
+				continue
+			}
+			wm = newWM
+		case k := <-gate.requests: // titres débloqués (gate.go) : chargés tout de suite
+			if k.series {
+				sids = append(sids, k.tmdb)
+			} else {
+				mids = append(mids, k.tmdb)
+			}
+			m, s := gate.pending()
+			mids, sids, unlocked = append(mids, m...), append(sids, s...), true
 		}
-		wm = newWM
 		if !cfg.series {
 			sids = nil
 		}
@@ -298,7 +315,10 @@ func (n *rootNode) watchLoop(wc watchConfig, wm int64, fps map[titleKey]titleFP,
 			initOrig(movies, shows)
 			added, removed, changed := n.applyPartial(ctx, movies, shows, mids, sids)
 			stats.noteWatchApply(len(mids), len(sids), added, removed, len(changed), time.Since(t0))
-			if added+removed > 0 {
+			if unlocked {
+				log.Printf("déblocage : %d films et %d séries -> %d fichiers ajoutés, %d dossiers (%s)",
+					len(mids), len(sids), added, len(changed), time.Since(t0).Round(time.Millisecond))
+			} else if added+removed > 0 {
 				log.Printf("surveillance : %d films et %d séries modifiés dans StreamFusion -> %d fichiers ajoutés, %d retirés, %d dossiers (%s)",
 					len(mids), len(sids), added, removed, len(changed), time.Since(t0).Round(time.Millisecond))
 			}

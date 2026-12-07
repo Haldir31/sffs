@@ -55,6 +55,7 @@ type config struct {
 	allowComm   *regexp.Regexp
 	armTTL      time.Duration
 	langs       []string // langues préférées, dans l'ordre (SFFS_LANGS, défaut fr)
+	alkoOnly    bool     // SFFS_ALKO_ONLY : seulement les titres des Alkodiques, plus les titres débloqués (gate.go)
 	perQuality  int      // releases gardées par qualité (SFFS_PER_QUALITY, défaut 5, 0 = pas de limite)
 	requireHD   bool     // SFFS_REQUIRE_PREFERRED_HD=1 : écarte les films sans version HD dans une langue préférée
 	allVersions bool     // SFFS_ALL_VERSIONS=1 : toutes les versions lisibles (ni quota, ni filtre de langue, de qualité ou d'encodage léger)
@@ -128,6 +129,7 @@ func loadConfig() config {
 	c.light = os.Getenv("SFFS_LIGHT") == "1"
 
 	c.series = os.Getenv("SFFS_SERIES") == "1"
+	c.alkoOnly = os.Getenv("SFFS_ALKO_ONLY") == "1"
 	c.seriesTmdb = parseIDs("SFFS_SERIES_TMDB")
 	c.reload = 24 * time.Hour
 	if v := os.Getenv("SFFS_RELOAD"); v != "" {
@@ -401,6 +403,9 @@ func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 			name += fmt.Sprintf(" (%d)", year)
 		}
 		m.dirName = fmt.Sprintf("%s {tmdb-%d}", name, tmdb)
+		if !gate.allow(false, tmdb, len(alko[tmdb]) > 0, m.dirName) {
+			continue // catalogue Alkodiques : masqué tant qu'il n'est pas débloqué (gate.go)
+		}
 		if best := majority(imdbs[tmdb]); best != "" {
 			for _, v := range m.versions {
 				v.imdb = best
@@ -1529,6 +1534,9 @@ func main() {
 		knownPath = os.Getenv("HOME") + "/silo-test/run/known-cached.json"
 	}
 	loadKnown(knownPath)
+	dataDir := filepath.Dir(knownPath)
+	configureGate(cfg.alkoOnly, envOr("SFFS_UNLOCK_FILE", filepath.Join(dataDir, "unlocked.json")),
+		envOr("SFFS_UI_HISTORY", filepath.Join(dataDir, "play-history.json")))
 	configureCommunity()
 
 	wc := loadWatchConfig()

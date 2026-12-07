@@ -85,6 +85,9 @@ func startUI(cfg config, wc watchConfig, dataDir string) *uiServer {
 	mux.Handle("GET /api/config", u.auth(u.config))
 	mux.Handle("GET /api/catalog/search", u.auth(u.catalogSearch))
 	mux.Handle("GET /api/catalog/title", u.auth(u.catalogTitle))
+	// Catalogue Alkodiques (gate.go) : débloquer un titre, ou les premiers trouvés par une recherche.
+	mux.Handle("POST /api/unlock", u.authOrKey(u.unlockTitle))
+	mux.Handle("POST /api/unlock/search", u.authOrKey(u.unlockSearch))
 	mux.Handle("GET /api/changes", u.auth(func(w http.ResponseWriter, r *http.Request) {
 		n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		writeJSON(w, stats.recentChanges(n))
