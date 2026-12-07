@@ -1,8 +1,13 @@
 package main
 
 import (
+	"context"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +62,28 @@ func TestGateDisabledShowsAll(t *testing.T) {
 	g := withGate(t)
 	if !g.allow(false, 1, false, "x") || g.unlock(gateKey{tmdb: 1}, "demande") {
 		t.Fatal("mode désactivé : tout est présenté, rien à débloquer")
+	}
+}
+
+func TestUnlockSocket(t *testing.T) {
+	g := withGate(t)
+	g.enabled = true
+	g.allow(false, 42, false, "Introuvable Ailleurs (1999) {tmdb-42}")
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	startUnlockSocket(sock)
+	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+	}}}
+	resp, err := c.Post("http://sffs/api/unlock/search", "application/json", strings.NewReader(`{"q":"introuvable"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"tmdb":42`) {
+		t.Fatalf("%d %s", resp.StatusCode, body)
+	}
+	if mids, _ := g.pending(); len(mids) != 1 || mids[0] != 42 {
+		t.Fatalf("file %v", mids)
 	}
 }

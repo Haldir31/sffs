@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 05:55:48 +0000
+Subject: [PATCH 12/12] =?UTF-8?q?sffs=20:=20une=20recherche=20du=20catalog?=
+ =?UTF-8?q?ue=20d=C3=A9bloque=20les=20titres=20masqu=C3=A9s=20par=20sffs?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Avec sffs en catalogue limité aux Alkodiques (SFFS_ALKO_ONLY), une recherche
+du catalogue (listCatalogItems avec q) est transmise à sffs par la socket
+SILO_SF_API_SOCKET : sffs débloque les premiers titres masqués qui
+correspondent, qui apparaissent après leur scan. La frappe est regroupée
+(dernière recherche d'au moins 3 caractères, 1,5 s sans suite).
+---
+ internal/apiv2/catalog_items.go   |  4 ++
+ internal/sfvirtual/search.go      | 75 +++++++++++++++++++++++++++++++
+ internal/sfvirtual/search_test.go | 41 +++++++++++++++++
+ 3 files changed, 120 insertions(+)
+ create mode 100644 internal/sfvirtual/search.go
+ create mode 100644 internal/sfvirtual/search_test.go
+
+diff --git a/internal/apiv2/catalog_items.go b/internal/apiv2/catalog_items.go
+index 320676a83..0befea416 100644
+--- a/internal/apiv2/catalog_items.go
++++ b/internal/apiv2/catalog_items.go
+@@ -19,6 +19,7 @@ import (
+ 	"github.com/Silo-Server/silo-server/internal/imagesize"
+ 	"github.com/Silo-Server/silo-server/internal/models"
+ 	"github.com/Silo-Server/silo-server/internal/ratingsources"
++	"github.com/Silo-Server/silo-server/internal/sfvirtual"
+ 	"github.com/Silo-Server/silo-server/internal/themesongs"
+ )
+ 
+@@ -1000,6 +1001,9 @@ func (reg *Registry) listCatalogItems(ctx context.Context, cursors *Cursors, in
+ 		return nil, p
+ 	}
+ 	security := strconv.Itoa(claimsFrom(ctx).UserID) + "/" + viewer.ProfileID + "/" + viewerScopeDigest(ctx)
++	if (in.Source == "" || in.Source == string(catalogpkg.CatalogSourceQuery)) && strings.TrimSpace(in.Q) != "" {
++		sfvirtual.NoteSearch(in.Q) // sffs : débloque les titres masqués qui correspondent
++	}
+ 	return reg.browseCatalog(ctx, cursors, svc, viewer, security, in)
+ }
+ 
+diff --git a/internal/sfvirtual/search.go b/internal/sfvirtual/search.go
+new file mode 100644
+index 000000000..29612deb1
+--- /dev/null
++++ b/internal/sfvirtual/search.go
+@@ -0,0 +1,75 @@
++package sfvirtual
++
++// Recherche transmise à sffs (catalogue limité aux Alkodiques, SFFS_ALKO_ONLY) :
++// sffs débloque les premiers titres masqués qui correspondent, et ils
++// apparaissent dans la bibliothèque une minute plus tard, comme Ether-Remix
++// rend lisible un titre trouvé par la recherche. La frappe au fil de l'eau est
++// regroupée : seule la dernière recherche d'au moins 3 caractères, restée
++// 1,5 s sans suite, est envoyée. Sans SILO_SF_API_SOCKET, rien n'est fait.
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"log/slog"
++	"net"
++	"net/http"
++	"os"
++	"strings"
++	"sync"
++	"time"
++	"unicode/utf8"
++)
++
++const (
++	searchQuiet    = 1500 * time.Millisecond
++	searchMinRunes = 3
++)
++
++var search struct {
++	mu    sync.Mutex
++	last  string
++	sent  string
++	timer *time.Timer
++}
++
++// NoteSearch signale une recherche du catalogue.
++func NoteSearch(q string) {
++	sock := strings.TrimSpace(os.Getenv("SILO_SF_API_SOCKET"))
++	q = strings.TrimSpace(q)
++	if sock == "" || utf8.RuneCountInString(q) < searchMinRunes {
++		return
++	}
++	search.mu.Lock()
++	defer search.mu.Unlock()
++	search.last = q
++	if search.timer != nil {
++		search.timer.Stop()
++	}
++	search.timer = time.AfterFunc(searchQuiet, func() {
++		search.mu.Lock()
++		q := search.last
++		if q == search.sent {
++			search.mu.Unlock()
++			return
++		}
++		search.sent = q
++		search.mu.Unlock()
++		postSearch(sock, q)
++	})
++}
++
++func postSearch(sock, q string) {
++	body, _ := json.Marshal(map[string]string{"q": q})
++	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
++		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
++			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
++		},
++	}}
++	resp, err := client.Post("http://sffs/api/unlock/search", "application/json", bytes.NewReader(body))
++	if err != nil {
++		slog.Debug("sffs search unlock failed", "err", err)
++		return
++	}
++	resp.Body.Close()
++}
+diff --git a/internal/sfvirtual/search_test.go b/internal/sfvirtual/search_test.go
+new file mode 100644
+index 000000000..1de95c597
+--- /dev/null
++++ b/internal/sfvirtual/search_test.go
+@@ -0,0 +1,41 @@
++package sfvirtual
++
++import (
++	"io"
++	"net"
++	"net/http"
++	"path/filepath"
++	"sync"
++	"testing"
++	"time"
++)
++
++func TestNoteSearchSendsLastQueryOnce(t *testing.T) {
++	sock := filepath.Join(t.TempDir(), "s.sock")
++	ln, err := net.Listen("unix", sock)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var mu sync.Mutex
++	var got []string
++	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		b, _ := io.ReadAll(r.Body)
++		mu.Lock()
++		got = append(got, string(b))
++		mu.Unlock()
++	})}
++	go srv.Serve(ln)
++	defer srv.Close()
++	t.Setenv("SILO_SF_API_SOCKET", sock)
++	for _, q := range []string{"al", "ali", "alie", "alien"} {
++		NoteSearch(q)
++	}
++	time.Sleep(searchQuiet + 500*time.Millisecond)
++	NoteSearch("alien") // même recherche : pas renvoyée
++	time.Sleep(searchQuiet + 500*time.Millisecond)
++	mu.Lock()
++	defer mu.Unlock()
++	if len(got) != 1 || got[0] != `{"q":"alien"}` {
++		t.Fatalf("envoyé %v", got)
++	}
++}

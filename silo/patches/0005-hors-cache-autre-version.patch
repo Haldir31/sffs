@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Mon, 26 Oct 2026 14:31:24 +0000
-Subject: [PATCH 05/11] sffs : une version hors cache bascule sur une autre
+Subject: [PATCH 05/12] sffs : une version hors cache bascule sur une autre
  version du titre
 
 A la lecture, Silo demande a sffs si la version est prete chez le

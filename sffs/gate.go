@@ -17,6 +17,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -322,3 +323,30 @@ func (u *uiServer) unlockSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 const searchUnlockLimit = 5
+
+// startUnlockSocket sert les déblocages sur une socket Unix (SFFS_API_SOCKET) : Silo,
+// qui voit le dossier en lecture seule, y transmet ses recherches sans réseau ni mot
+// de passe (la socket n'est accessible qu'au propriétaire, 0600).
+func startUnlockSocket(path string) {
+	if path == "" {
+		return
+	}
+	_ = os.Remove(path)
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		log.Printf("socket de déblocage %s : %v", path, err)
+		return
+	}
+	_ = os.Chmod(path, 0o600)
+	var u *uiServer // les gestionnaires ne lisent que gate
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/unlock", u.unlockTitle)
+	mux.HandleFunc("POST /api/unlock/search", u.unlockSearch)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := srv.Serve(ln); err != nil {
+			log.Printf("socket de déblocage arrêtée : %v", err)
+		}
+	}()
+	log.Printf("socket de déblocage : %s", path)
+}

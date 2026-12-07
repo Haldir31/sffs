@@ -1537,6 +1537,9 @@ func main() {
 	dataDir := filepath.Dir(knownPath)
 	configureGate(cfg.alkoOnly, envOr("SFFS_UNLOCK_FILE", filepath.Join(dataDir, "unlocked.json")),
 		envOr("SFFS_UI_HISTORY", filepath.Join(dataDir, "play-history.json")))
+	if cfg.alkoOnly {
+		startUnlockSocket(os.Getenv("SFFS_API_SOCKET"))
+	}
 	configureCommunity()
 
 	wc := loadWatchConfig()
