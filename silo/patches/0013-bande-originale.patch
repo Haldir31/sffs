@@ -1,20 +1,17 @@
-From fb846515e720bec9d961072b7b5e06e78654c6b4 Mon Sep 17 00:00:00 2001
+From 8a632893b346738a3353217f9682cf2941122fd4 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 20:23:43 +0000
-Subject: [PATCH 13/13] sffs : bande originale dans les fiches (Tidal ou
- Deezer, lien Tunefind)
+Subject: [PATCH 13/13] sffs : bande originale dans les fiches (Deezer, Apple
+ Music, lien Tunefind)
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
 Les fiches de film, de série et d'épisode de Silo Web montrent une section
 « Bande originale » : un lien de recherche Tunefind (chansons par scène) et
-l'album de la bande originale, cherché d'abord dans le catalogue Tidal
-(identifiants de l'application dans SILO_TIDAL_CREDENTIALS, secret gardé
-sur le serveur), sinon sur Deezer (extraits de 30 s). Pour un album Tidal,
-le spectateur se connecte à son propre compte (OAuth PKCE, page
-/tidal-callback) et le lecteur officiel TIDAL (@tidal-music/player) lit les
-pistes en entier avec son abonnement.
+l'album de la bande originale, cherché sur Deezer, sinon dans Apple Music
+(API publique iTunes Search, sans clé), avec la liste complète des pistes,
+leurs extraits de 30 s et des liens d'écoute (Deezer, Apple Music).
 
 Le serveur (GET /api/v2/sffs/soundtrack) écarte reprises, versions piano,
 jeux et compilations « inspired », vérifie l'année et ne renvoie rien sous
@@ -25,36 +22,28 @@ d'après les types Go.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01QiNjz8ENRovRK1ZntjpaNw
 ---
- contracts/api/v2/openapi.json                 | 245 +++++++++++++
+ contracts/api/v2/openapi.json                 | 232 ++++++++++++
  internal/apiv2/document.go                    |   1 +
- internal/apiv2/sffs_soundtrack.go             |  86 +++++
- internal/soundtrack/soundtrack.go             | 332 +++++++++++++++++
- internal/soundtrack/soundtrack_test.go        |  65 ++++
- internal/soundtrack/tidal.go                  | 335 ++++++++++++++++++
- web/package.json                              |   2 +
- web/pnpm-lock.yaml                            |  29 ++
- web/src/App.tsx                               |   2 +
- web/src/lib/tidal.ts                          | 118 ++++++
+ internal/apiv2/sffs_soundtrack.go             |  78 ++++
+ internal/soundtrack/apple.go                  | 114 ++++++
+ internal/soundtrack/soundtrack.go             | 339 ++++++++++++++++++
+ internal/soundtrack/soundtrack_test.go        |  67 ++++
  web/src/pages/ItemDetail/EpisodeContent.tsx   |  10 +
  web/src/pages/ItemDetail/MovieContent.tsx     |   4 +
  web/src/pages/ItemDetail/SeriesContent.tsx    |   4 +
- .../components/SoundtrackSection.tsx          | 285 +++++++++++++++
- web/src/pages/TidalCallback.tsx               |  39 ++
- web/vite.config.ts                            |   3 +
- 16 files changed, 1560 insertions(+)
+ .../components/SoundtrackSection.tsx          | 184 ++++++++++
+ 10 files changed, 1033 insertions(+)
  create mode 100644 internal/apiv2/sffs_soundtrack.go
+ create mode 100644 internal/soundtrack/apple.go
  create mode 100644 internal/soundtrack/soundtrack.go
  create mode 100644 internal/soundtrack/soundtrack_test.go
- create mode 100644 internal/soundtrack/tidal.go
- create mode 100644 web/src/lib/tidal.ts
  create mode 100644 web/src/pages/ItemDetail/components/SoundtrackSection.tsx
- create mode 100644 web/src/pages/TidalCallback.tsx
 
 diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
-index 60b09afd8..96e8727a2 100644
+index 60b09afd8..8701a2c4b 100644
 --- a/contracts/api/v2/openapi.json
 +++ b/contracts/api/v2/openapi.json
-@@ -60735,6 +60735,105 @@
+@@ -60735,6 +60735,92 @@
          ],
          "type": "object"
        },
@@ -64,16 +53,6 @@ index 60b09afd8..96e8727a2 100644
 +          "album": {
 +            "$ref": "#/components/schemas/SffsSoundtrackAlbum",
 +            "description": "Absent when no soundtrack album is found"
-+          },
-+          "tidal_client_id": {
-+            "description": "Public TIDAL client ID for the viewer's login (never the secret)",
-+            "type": "string"
-+          },
-+          "tidal_scopes": {
-+            "items": {
-+              "type": "string"
-+            },
-+            "type": "array"
 +          },
 +          "tunefind_url": {
 +            "type": "string"
@@ -87,6 +66,10 @@ index 60b09afd8..96e8727a2 100644
 +      "SffsSoundtrackAlbum": {
 +        "additionalProperties": false,
 +        "properties": {
++          "apple_url": {
++            "description": "The soundtrack in Apple Music",
++            "type": "string"
++          },
 +          "artist": {
 +            "type": "string"
 +          },
@@ -97,10 +80,7 @@ index 60b09afd8..96e8727a2 100644
 +            "type": "string"
 +          },
 +          "source": {
-+            "description": "Tidal or Deezer",
-+            "type": "string"
-+          },
-+          "tidal_id": {
++            "description": "Deezer or Apple Music",
 +            "type": "string"
 +          },
 +          "title": {
@@ -142,10 +122,6 @@ index 60b09afd8..96e8727a2 100644
 +          "preview": {
 +            "type": "string"
 +          },
-+          "tidal_id": {
-+            "description": "Tidal track ID, for the browser's TIDAL player",
-+            "type": "string"
-+          },
 +          "title": {
 +            "type": "string"
 +          }
@@ -160,7 +136,7 @@ index 60b09afd8..96e8727a2 100644
        "Shuffle": {
          "additionalProperties": false,
          "properties": {
-@@ -250084,6 +250183,152 @@
+@@ -250084,6 +250170,152 @@
          "x-silo-service-backed": true
        }
      },
@@ -327,10 +303,10 @@ index d1b13cecb..4da6143bc 100644
  	registerAdminTasks(reg)
 diff --git a/internal/apiv2/sffs_soundtrack.go b/internal/apiv2/sffs_soundtrack.go
 new file mode 100644
-index 000000000..15752316f
+index 000000000..e0ff2640b
 --- /dev/null
 +++ b/internal/apiv2/sffs_soundtrack.go
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,78 @@
 +package apiv2
 +
 +// sffs : bande originale d'un film, d'une série ou d'un épisode pour les fiches de
@@ -341,7 +317,6 @@ index 000000000..15752316f
 +	"context"
 +	"log/slog"
 +	"net/http"
-+	"os"
 +	"strings"
 +
 +	"github.com/Silo-Server/silo-server/internal/soundtrack"
@@ -363,34 +338,30 @@ index 000000000..15752316f
 +	Duration int    `json:"duration"`
 +	Preview  string `json:"preview,omitempty"`
 +	Link     string `json:"link,omitempty"`
-+	TidalID  string `json:"tidal_id,omitempty" doc:"Tidal track ID, for the browser's TIDAL player"`
 +}
 +
 +// SffsSoundtrackAlbum is the soundtrack album found for a work.
 +type SffsSoundtrackAlbum struct {
-+	Title   string                `json:"title"`
-+	Artist  string                `json:"artist"`
-+	Year    int                   `json:"year,omitempty"`
-+	Cover   string                `json:"cover,omitempty"`
-+	Link    string                `json:"link"`
-+	Source  string                `json:"source" doc:"Tidal or Deezer"`
-+	TidalID string                `json:"tidal_id,omitempty"`
-+	Tracks  []SffsSoundtrackTrack `json:"tracks"`
++	Title    string                `json:"title"`
++	Artist   string                `json:"artist"`
++	Year     int                   `json:"year,omitempty"`
++	Cover    string                `json:"cover,omitempty"`
++	Link     string                `json:"link"`
++	Source   string                `json:"source" doc:"Deezer or Apple Music"`
++	AppleURL string                `json:"apple_url,omitempty" doc:"The soundtrack in Apple Music"`
++	Tracks   []SffsSoundtrackTrack `json:"tracks"`
 +}
 +
 +// SffsSoundtrack is the soundtrack panel of a detail page.
 +type SffsSoundtrack struct {
-+	TunefindURL   string               `json:"tunefind_url"`
-+	TidalClientID string               `json:"tidal_client_id,omitempty" doc:"Public TIDAL client ID for the viewer's login (never the secret)"`
-+	TidalScopes   []string             `json:"tidal_scopes,omitempty"`
-+	Album         *SffsSoundtrackAlbum `json:"album,omitempty" doc:"Absent when no soundtrack album is found"`
++	TunefindURL string               `json:"tunefind_url"`
++	Album       *SffsSoundtrackAlbum `json:"album,omitempty" doc:"Absent when no soundtrack album is found"`
 +}
 +
 +// SffsSoundtrackOutput wraps SffsSoundtrack.
 +type SffsSoundtrackOutput struct{ Body SffsSoundtrack }
 +
-+// SILO_TIDAL_CREDENTIALS : fichier JSON (client_id, client_secret) de l'application Tidal.
-+var sffsSoundtrackFinder = soundtrack.New(soundtrack.LoadTidalConfig(os.Getenv("SILO_TIDAL_CREDENTIALS")))
++var sffsSoundtrackFinder = soundtrack.New()
 +
 +func registerSffsSoundtrack(reg *Registry) {
 +	Register(reg, Operation{Operation: humaOp(http.MethodGet, Prefix+"/sffs/soundtrack", "getSffsSoundtrack", "catalog",
@@ -398,9 +369,6 @@ index 000000000..15752316f
 +		func(ctx context.Context, in *SffsSoundtrackInput) (*SffsSoundtrackOutput, error) {
 +			title := strings.TrimSpace(in.Title)
 +			out := &SffsSoundtrackOutput{Body: SffsSoundtrack{TunefindURL: soundtrack.TunefindURL(title)}}
-+			if id, scopes, ok := sffsSoundtrackFinder.TidalPublic(); ok {
-+				out.Body.TidalClientID, out.Body.TidalScopes = id, scopes
-+			}
 +			album, err := sffsSoundtrackFinder.Find(ctx, soundtrack.Query{Titles: []string{in.OriginalTitle, title}, Year: in.Year, Season: in.Season})
 +			if err != nil {
 +				slog.WarnContext(ctx, "sffs: bande originale indisponible", "component", "api", "error", err)
@@ -408,7 +376,7 @@ index 000000000..15752316f
 +			}
 +			if album != nil {
 +				a := &SffsSoundtrackAlbum{Title: album.Title, Artist: album.Artist, Year: album.Year, Cover: album.Cover,
-+					Link: album.Link, Source: album.Source, TidalID: album.TidalID, Tracks: make([]SffsSoundtrackTrack, 0, len(album.Tracks))}
++					Link: album.Link, Source: album.Source, AppleURL: album.AppleURL, Tracks: make([]SffsSoundtrackTrack, 0, len(album.Tracks))}
 +				for _, t := range album.Tracks {
 +					a.Tracks = append(a.Tracks, SffsSoundtrackTrack(t))
 +				}
@@ -417,12 +385,132 @@ index 000000000..15752316f
 +			return out, nil
 +		})
 +}
+diff --git a/internal/soundtrack/apple.go b/internal/soundtrack/apple.go
+new file mode 100644
+index 000000000..7c6a7f6cf
+--- /dev/null
++++ b/internal/soundtrack/apple.go
+@@ -0,0 +1,114 @@
++package soundtrack
++
++// Apple Music catalog through the public iTunes Search API (no key): album
++// search, track list with 30 s previews, and the music.apple.com link.
++
++import (
++	"context"
++	"fmt"
++	"net/url"
++	"strconv"
++	"strings"
++)
++
++type itunesItem struct {
++	WrapperType       string `json:"wrapperType"`
++	CollectionID      int64  `json:"collectionId"`
++	CollectionName    string `json:"collectionName"`
++	ArtistName        string `json:"artistName"`
++	ReleaseDate       string `json:"releaseDate"`
++	TrackCount        int    `json:"trackCount"`
++	CollectionViewURL string `json:"collectionViewUrl"`
++	ArtworkURL100     string `json:"artworkUrl100"`
++	TrackName         string `json:"trackName"`
++	TrackTimeMillis   int    `json:"trackTimeMillis"`
++	PreviewURL        string `json:"previewUrl"`
++	TrackViewURL      string `json:"trackViewUrl"`
++	TrackNumber       int    `json:"trackNumber"`
++	DiscNumber        int    `json:"discNumber"`
++}
++
++func (f *Finder) itunes(ctx context.Context, path string, q url.Values) ([]itunesItem, error) {
++	q.Set("country", f.Country)
++	var res struct {
++		Results []itunesItem `json:"results"`
++	}
++	err := f.getFrom(ctx, f.ITunesBase, path+"?"+q.Encode(), &res)
++	return res.Results, err
++}
++
++// findApple is find() for the Apple Music catalog.
++func (f *Finder) findApple(ctx context.Context, q Query) (*Album, error) {
++	var cands []candidate
++	items := map[int64]itunesItem{}
++	for _, t := range q.Titles {
++		queries := []string{t + " soundtrack", t + " original motion picture soundtrack"}
++		if q.Season > 0 {
++			queries = append([]string{fmt.Sprintf("%s season %d soundtrack", t, q.Season)}, queries...)
++		}
++		for _, qs := range queries {
++			res, err := f.itunes(ctx, "/search", url.Values{"term": {qs}, "entity": {"album"}, "limit": {"25"}})
++			if err != nil {
++				return nil, err
++			}
++			for _, it := range res {
++				if _, seen := items[it.CollectionID]; seen || it.CollectionID == 0 {
++					continue
++				}
++				items[it.CollectionID] = it
++				kind := "album"
++				if it.TrackCount <= 1 || strings.HasSuffix(it.CollectionName, " - Single") {
++					kind = "single"
++				}
++				a := dzAlbum{ID: it.CollectionID, Title: it.CollectionName, RecordType: kind, Artist: dzArtist{it.ArtistName}, ReleaseDate: it.ReleaseDate}
++				if s, ok := score(a, t, q.Season); ok {
++					cands = append(cands, candidate{score: s, album: a, matched: t})
++				}
++			}
++		}
++	}
++	best := pickBest(cands, q.Year)
++	if best == nil {
++		return nil, nil
++	}
++	it := items[best.album.ID]
++	year, _ := strconv.Atoi(strings.SplitN(it.ReleaseDate, "-", 2)[0])
++	out := &Album{Title: it.CollectionName, Artist: it.ArtistName, Year: year, Link: it.CollectionViewURL,
++		Cover: strings.Replace(it.ArtworkURL100, "100x100bb", "600x600bb", 1), Source: "Apple Music",
++		Matched: best.matched, AppleURL: it.CollectionViewURL, Tracks: []Track{}}
++	songs, err := f.itunes(ctx, "/lookup", url.Values{"id": {strconv.FormatInt(it.CollectionID, 10)}, "entity": {"song"}, "limit": {"300"}})
++	if err == nil {
++		for _, s := range songs {
++			if s.WrapperType != "track" {
++				continue
++			}
++			out.Tracks = append(out.Tracks, Track{Title: s.TrackName, Artist: s.ArtistName, Duration: s.TrackTimeMillis / 1000,
++				Preview: s.PreviewURL, Link: s.TrackViewURL})
++		}
++	}
++	return out, nil
++}
++
++// pickBest applies the release-year check (the search result carries the
++// date) and the minimum score.
++func pickBest(cands []candidate, year int) *candidate {
++	var best *candidate
++	for i := range cands {
++		c := &cands[i]
++		y, _ := strconv.Atoi(strings.SplitN(c.album.ReleaseDate, "-", 2)[0])
++		if year > 0 && y > 0 {
++			switch d := y - year; {
++			case d >= -1 && d <= 1:
++				c.score += 8
++			case d < -1:
++				c.score -= 20
++			default:
++				c.score -= min(20, 2*float64(d))
++			}
++		}
++		if c.score >= minScore && (best == nil || c.score > best.score) {
++			best = c
++		}
++	}
++	return best
++}
 diff --git a/internal/soundtrack/soundtrack.go b/internal/soundtrack/soundtrack.go
 new file mode 100644
-index 000000000..e4b440041
+index 000000000..176f43f54
 --- /dev/null
 +++ b/internal/soundtrack/soundtrack.go
-@@ -0,0 +1,332 @@
+@@ -0,0 +1,339 @@
 +// Package soundtrack finds the official soundtrack album of a film or a series
 +// season on Deezer (public API, no key) for the detail pages of Silo Web.
 +//
@@ -457,7 +545,6 @@ index 000000000..e4b440041
 +	Duration int    `json:"duration"`
 +	Preview  string `json:"preview,omitempty"`
 +	Link     string `json:"link,omitempty"`
-+	TidalID  string `json:"tidal_id,omitempty"`
 +}
 +
 +// Album is the soundtrack album found for a work.
@@ -470,7 +557,8 @@ index 000000000..e4b440041
 +	Tracks  []Track `json:"tracks"`
 +	Source  string  `json:"source"`
 +	Matched string  `json:"matched"` // title the album was found by
-+	TidalID string  `json:"tidal_id,omitempty"`
++	// AppleURL opens the same soundtrack in Apple Music (iTunes Search API).
++	AppleURL string `json:"apple_url,omitempty"`
 +}
 +
 +// Query names the work: its titles (display, original), its year (the
@@ -495,27 +583,18 @@ index 000000000..e4b440041
 +	mu    sync.Mutex
 +	cache map[string]entry
 +	sem   chan struct{}
-+	tidal *tidalClient
++	// ITunesBase is the public iTunes Search API (Apple Music catalog, no key).
++	ITunesBase string
++	Country    string
 +}
 +
 +// New returns a Finder with a 24 hour cache and at most two lookups at a
-+// time. With a Tidal configuration the Tidal catalog is searched first and
-+// Deezer only when Tidal has no good match.
-+func New(tidal *TidalConfig) *Finder {
-+	f := &Finder{HTTP: &http.Client{Timeout: 15 * time.Second}, Base: "https://api.deezer.com", TTL: 24 * time.Hour,
-+		cache: map[string]entry{}, sem: make(chan struct{}, 2)}
-+	if tidal != nil {
-+		f.tidal = newTidalClient(*tidal, f.HTTP)
-+	}
-+	return f
-+}
-+
-+// TidalPublic is what the browser needs to log a viewer in to Tidal (never the secret).
-+func (f *Finder) TidalPublic() (clientID string, scopes []string, ok bool) {
-+	if f.tidal == nil {
-+		return "", nil, false
-+	}
-+	return f.tidal.cfg.ClientID, f.tidal.cfg.Scopes, true
++// time. Deezer is searched first (30 s previews); Apple Music (iTunes Search
++// API) supplies an "open in Apple Music" link, and the album itself when
++// Deezer has no good match.
++func New() *Finder {
++	return &Finder{HTTP: &http.Client{Timeout: 15 * time.Second}, Base: "https://api.deezer.com", TTL: 24 * time.Hour,
++		cache: map[string]entry{}, sem: make(chan struct{}, 2), ITunesBase: "https://itunes.apple.com", Country: "fr"}
 +}
 +
 +func (q Query) key() string {
@@ -549,19 +628,18 @@ index 000000000..e4b440041
 +		return nil, ctx.Err()
 +	}
 +	defer func() { <-f.sem }()
-+	var album *Album
-+	var err error
-+	if f.tidal != nil {
-+		album, err = f.findTidal(ctx, q)
-+		if err != nil {
-+			album = nil // Tidal unreachable: Deezer below
-+		}
++	album, err := f.find(ctx, q)
++	if err != nil {
++		album = nil // Deezer unreachable: Apple Music below
 +	}
-+	if album == nil {
-+		album, err = f.find(ctx, q)
-+		if err != nil {
-+			return nil, err
++	if apple, aerr := f.findApple(ctx, q); aerr == nil && apple != nil {
++		if album == nil {
++			album = apple
++		} else {
++			album.AppleURL = apple.Link
 +		}
++	} else if album == nil && err != nil {
++		return nil, err
 +	}
 +	f.mu.Lock()
 +	if len(f.cache) > 5000 {
@@ -629,7 +707,11 @@ index 000000000..e4b440041
 +}
 +
 +func (f *Finder) get(ctx context.Context, path string, out any) error {
-+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.Base+path, nil)
++	return f.getFrom(ctx, f.Base, path, out)
++}
++
++func (f *Finder) getFrom(ctx context.Context, base, path string, out any) error {
++	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 +	if err != nil {
 +		return err
 +	}
@@ -640,7 +722,7 @@ index 000000000..e4b440041
 +	}
 +	defer resp.Body.Close()
 +	if resp.StatusCode != http.StatusOK {
-+		return fmt.Errorf("deezer: status %d", resp.StatusCode)
++		return fmt.Errorf("%s: status %d", base, resp.StatusCode)
 +	}
 +	return json.NewDecoder(resp.Body).Decode(out)
 +}
@@ -745,6 +827,19 @@ index 000000000..e4b440041
 +	year, _ := strconv.Atoi(strings.SplitN(bestAlbum.ReleaseDate, "-", 2)[0])
 +	out := &Album{Title: bestAlbum.Title, Artist: bestAlbum.Artist.Name, Year: year, Cover: bestAlbum.Cover,
 +		Link: bestAlbum.Link, Source: "Deezer", Matched: best.matched, Tracks: []Track{}}
++	// La fiche de l'album ne donne que les 25 premières pistes : liste complète.
++	var all struct {
++		Data []struct {
++			Title    string   `json:"title"`
++			Duration int      `json:"duration"`
++			Preview  string   `json:"preview"`
++			Link     string   `json:"link"`
++			Artist   dzArtist `json:"artist"`
++		} `json:"data"`
++	}
++	if err := f.get(ctx, "/album/"+strconv.FormatInt(bestAlbum.ID, 10)+"/tracks?limit=500", &all); err == nil && len(all.Data) > len(bestAlbum.Tracks.Data) {
++		bestAlbum.Tracks.Data = all.Data
++	}
 +	for _, t := range bestAlbum.Tracks.Data {
 +		out.Tracks = append(out.Tracks, Track{Title: t.Title, Artist: t.Artist.Name, Duration: t.Duration, Preview: t.Preview, Link: t.Link})
 +	}
@@ -757,10 +852,10 @@ index 000000000..e4b440041
 +}
 diff --git a/internal/soundtrack/soundtrack_test.go b/internal/soundtrack/soundtrack_test.go
 new file mode 100644
-index 000000000..a3fe3da09
+index 000000000..3a4cb765f
 --- /dev/null
 +++ b/internal/soundtrack/soundtrack_test.go
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,67 @@
 +package soundtrack
 +
 +import (
@@ -798,8 +893,9 @@ index 000000000..a3fe3da09
 +	}{Title: "Cornfield Chase", Duration: 126, Artist: dzArtist{"Hans Zimmer"}})
 +	srv := fakeDeezer(t, map[string]dzAlbum{"1": game, "2": film}, []dzAlbum{game, film})
 +	defer srv.Close()
-+	f := New(nil)
++	f := New()
 +	f.Base = srv.URL
++	f.ITunesBase = srv.URL
 +	a, err := f.Find(context.Background(), Query{Titles: []string{"Interstellar"}, Year: 2014})
 +	if err != nil || a == nil || a.Artist != "Hans Zimmer" || a.Year != 2014 || len(a.Tracks) != 1 {
 +		t.Fatalf("album = %+v, err = %v", a, err)
@@ -810,8 +906,9 @@ index 000000000..a3fe3da09
 +	cover := dzAlbum{ID: 3, Title: "Una Mattina (From \"The Intouchables\") [Piano Version]", RecordType: "single", Artist: dzArtist{"Y"}, ReleaseDate: "2024-12-30"}
 +	srv := fakeDeezer(t, map[string]dzAlbum{"3": cover}, []dzAlbum{cover})
 +	defer srv.Close()
-+	f := New(nil)
++	f := New()
 +	f.Base = srv.URL
++	f.ITunesBase = srv.URL
 +	if a, err := f.Find(context.Background(), Query{Titles: []string{"Intouchables", "The Intouchables"}, Year: 2011}); err != nil || a != nil {
 +		t.Fatalf("album = %+v, err = %v", a, err)
 +	}
@@ -826,558 +923,6 @@ index 000000000..a3fe3da09
 +		t.Fatalf("season 2 album %v should beat season 1 album %v", b, a)
 +	}
 +}
-diff --git a/internal/soundtrack/tidal.go b/internal/soundtrack/tidal.go
-new file mode 100644
-index 000000000..9854d9cfb
---- /dev/null
-+++ b/internal/soundtrack/tidal.go
-@@ -0,0 +1,335 @@
-+package soundtrack
-+
-+// Tidal catalog (openapi.tidal.com, JSON:API) with an application token
-+// (client credentials grant). Only catalog data is read here; playback happens
-+// in the browser with the official TIDAL player and the viewer's own login.
-+
-+import (
-+	"context"
-+	"encoding/base64"
-+	"encoding/json"
-+	"errors"
-+	"fmt"
-+	"net/http"
-+	"net/url"
-+	"os"
-+	"regexp"
-+	"strconv"
-+	"strings"
-+	"sync"
-+	"time"
-+)
-+
-+// TidalConfig is read from a JSON file (client_id, client_secret, optional
-+// country_code and scopes); the secret never leaves the server.
-+type TidalConfig struct {
-+	ClientID     string   `json:"client_id"`
-+	ClientSecret string   `json:"client_secret"`
-+	CountryCode  string   `json:"country_code"`
-+	Scopes       []string `json:"scopes"`
-+}
-+
-+// LoadTidalConfig reads the file; nil when unset or unreadable.
-+func LoadTidalConfig(path string) *TidalConfig {
-+	if path == "" {
-+		return nil
-+	}
-+	b, err := os.ReadFile(path)
-+	if err != nil {
-+		return nil
-+	}
-+	var c TidalConfig
-+	if json.Unmarshal(b, &c) != nil || c.ClientID == "" || c.ClientSecret == "" {
-+		return nil
-+	}
-+	if c.CountryCode == "" {
-+		c.CountryCode = "FR"
-+	}
-+	if len(c.Scopes) == 0 {
-+		c.Scopes = []string{"playback"} // seul scope nécessaire à la lecture (user.read : erreur 1002 s'il n'est pas accordé)
-+	}
-+	return &c
-+}
-+
-+type tidalClient struct {
-+	cfg     TidalConfig
-+	http    *http.Client
-+	authURL string
-+	apiURL  string
-+	mu      sync.Mutex
-+	token   string
-+	expires time.Time
-+}
-+
-+func newTidalClient(cfg TidalConfig, hc *http.Client) *tidalClient {
-+	return &tidalClient{cfg: cfg, http: hc, authURL: "https://auth.tidal.com/v1/oauth2/token", apiURL: "https://openapi.tidal.com/v2"}
-+}
-+
-+func (t *tidalClient) accessToken(ctx context.Context) (string, error) {
-+	t.mu.Lock()
-+	defer t.mu.Unlock()
-+	if t.token != "" && time.Now().Before(t.expires) {
-+		return t.token, nil
-+	}
-+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, t.authURL, strings.NewReader("grant_type=client_credentials"))
-+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-+	req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(t.cfg.ClientID+":"+t.cfg.ClientSecret)))
-+	resp, err := t.http.Do(req)
-+	if err != nil {
-+		return "", err
-+	}
-+	defer resp.Body.Close()
-+	if resp.StatusCode != http.StatusOK {
-+		return "", fmt.Errorf("tidal: token status %d", resp.StatusCode)
-+	}
-+	var tok struct {
-+		AccessToken string `json:"access_token"`
-+		ExpiresIn   int    `json:"expires_in"`
-+	}
-+	if err := json.NewDecoder(resp.Body).Decode(&tok); err != nil || tok.AccessToken == "" {
-+		return "", errors.New("tidal: unreadable token")
-+	}
-+	t.token = tok.AccessToken
-+	t.expires = time.Now().Add(time.Duration(tok.ExpiresIn)*time.Second - time.Minute)
-+	return t.token, nil
-+}
-+
-+type jsonAPIResource struct {
-+	ID            string          `json:"id"`
-+	Type          string          `json:"type"`
-+	Attributes    json.RawMessage `json:"attributes"`
-+	Relationships map[string]struct {
-+		Data  json.RawMessage `json:"data"`
-+		Links struct {
-+			Meta struct {
-+				NextCursor string `json:"nextCursor"`
-+			} `json:"meta"`
-+		} `json:"links"`
-+	} `json:"relationships"`
-+}
-+
-+type jsonAPIDoc struct {
-+	Data     json.RawMessage   `json:"data"`
-+	Included []jsonAPIResource `json:"included"`
-+	Links    struct {
-+		Meta struct {
-+			NextCursor string `json:"nextCursor"`
-+		} `json:"meta"`
-+	} `json:"links"`
-+}
-+
-+func (t *tidalClient) get(ctx context.Context, path string, q url.Values) (*jsonAPIDoc, error) {
-+	tok, err := t.accessToken(ctx)
-+	if err != nil {
-+		return nil, err
-+	}
-+	q.Set("countryCode", t.cfg.CountryCode)
-+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, t.apiURL+path+"?"+q.Encode(), nil)
-+	req.Header.Set("Authorization", "Bearer "+tok)
-+	req.Header.Set("Accept", "application/vnd.api+json")
-+	resp, err := t.http.Do(req)
-+	if err != nil {
-+		return nil, err
-+	}
-+	defer resp.Body.Close()
-+	if resp.StatusCode != http.StatusOK {
-+		return nil, fmt.Errorf("tidal: status %d", resp.StatusCode)
-+	}
-+	var d jsonAPIDoc
-+	if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
-+		return nil, err
-+	}
-+	return &d, nil
-+}
-+
-+type tidalAlbumAttrs struct {
-+	Title         string `json:"title"`
-+	Type          string `json:"type"`
-+	ReleaseDate   string `json:"releaseDate"`
-+	NumberOfItems int    `json:"numberOfItems"`
-+}
-+
-+// search returns the albums found for q, as candidates for score().
-+func (t *tidalClient) search(ctx context.Context, q string) ([]dzAlbum, error) {
-+	d, err := t.get(ctx, "/searchResults", url.Values{"filter[query]": {q}, "include": {"albums"}})
-+	if err != nil {
-+		return nil, err
-+	}
-+	var out []dzAlbum
-+	for _, r := range d.Included {
-+		if r.Type != "albums" {
-+			continue
-+		}
-+		var a tidalAlbumAttrs
-+		if json.Unmarshal(r.Attributes, &a) != nil {
-+			continue
-+		}
-+		id, _ := strconv.ParseInt(r.ID, 10, 64)
-+		out = append(out, dzAlbum{ID: id, Title: a.Title, RecordType: strings.ToLower(a.Type), ReleaseDate: a.ReleaseDate})
-+	}
-+	return out, nil
-+}
-+
-+var isoDuration = regexp.MustCompile(`^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)(?:\.\d+)?S)?$`)
-+
-+func parseISODuration(s string) int {
-+	m := isoDuration.FindStringSubmatch(s)
-+	if m == nil {
-+		return 0
-+	}
-+	h, _ := strconv.Atoi(m[1])
-+	mi, _ := strconv.Atoi(m[2])
-+	se, _ := strconv.Atoi(m[3])
-+	return h*3600 + mi*60 + se
-+}
-+
-+// album reads an album with its artists, cover and every track (paged).
-+func (t *tidalClient) album(ctx context.Context, id int64) (*Album, int, error) {
-+	sid := strconv.FormatInt(id, 10)
-+	d, err := t.get(ctx, "/albums/"+sid, url.Values{"include": {"items,artists,coverArt"}})
-+	if err != nil {
-+		return nil, 0, err
-+	}
-+	var data jsonAPIResource
-+	if err := json.Unmarshal(d.Data, &data); err != nil {
-+		return nil, 0, err
-+	}
-+	var attrs tidalAlbumAttrs
-+	_ = json.Unmarshal(data.Attributes, &attrs)
-+	year, _ := strconv.Atoi(strings.SplitN(attrs.ReleaseDate, "-", 2)[0])
-+	out := &Album{Title: attrs.Title, Year: year, Link: "https://tidal.com/browse/album/" + sid, Source: "Tidal", TidalID: sid, Tracks: []Track{}}
-+
-+	tracks := map[string]Track{}
-+	var order []string
-+	var artists []string
-+	collect := func(inc []jsonAPIResource) {
-+		for _, r := range inc {
-+			switch r.Type {
-+			case "tracks":
-+				var a struct {
-+					Title    string `json:"title"`
-+					Duration string `json:"duration"`
-+				}
-+				_ = json.Unmarshal(r.Attributes, &a)
-+				tracks[r.ID] = Track{Title: a.Title, Duration: parseISODuration(a.Duration), TidalID: r.ID,
-+					Link: "https://tidal.com/browse/track/" + r.ID}
-+			case "artists":
-+				var a struct {
-+					Name string `json:"name"`
-+				}
-+				_ = json.Unmarshal(r.Attributes, &a)
-+				if a.Name != "" {
-+					artists = append(artists, a.Name)
-+				}
-+			case "artworks":
-+				var a struct {
-+					Files []struct {
-+						Href string `json:"href"`
-+						Meta struct {
-+							Width int `json:"width"`
-+						} `json:"meta"`
-+					} `json:"files"`
-+				}
-+				_ = json.Unmarshal(r.Attributes, &a)
-+				for _, f := range a.Files {
-+					if f.Meta.Width >= 320 && f.Meta.Width <= 750 || out.Cover == "" {
-+						out.Cover = f.Href
-+					}
-+				}
-+			}
-+		}
-+	}
-+	addOrder := func(raw json.RawMessage) {
-+		var refs []struct {
-+			ID   string `json:"id"`
-+			Type string `json:"type"`
-+		}
-+		_ = json.Unmarshal(raw, &refs)
-+		for _, r := range refs {
-+			if r.Type == "tracks" {
-+				order = append(order, r.ID)
-+			}
-+		}
-+	}
-+	collect(d.Included)
-+	items := data.Relationships["items"]
-+	addOrder(items.Data)
-+	cursor := items.Links.Meta.NextCursor
-+	for page := 0; cursor != "" && page < 10; page++ {
-+		p, err := t.get(ctx, "/albums/"+sid+"/relationships/items", url.Values{"include": {"items"}, "page[cursor]": {cursor}})
-+		if err != nil {
-+			break
-+		}
-+		collect(p.Included)
-+		addOrder(p.Data)
-+		cursor = p.Links.Meta.NextCursor
-+	}
-+	out.Artist = strings.Join(artists, ", ")
-+	for _, id := range order {
-+		if tr, ok := tracks[id]; ok {
-+			out.Tracks = append(out.Tracks, tr)
-+		}
-+	}
-+	return out, year, nil
-+}
-+
-+// findTidal is find() for the Tidal catalog.
-+func (f *Finder) findTidal(ctx context.Context, q Query) (*Album, error) {
-+	var cands []candidate
-+	seen := map[int64]bool{}
-+	for _, t := range q.Titles {
-+		queries := []string{t + " soundtrack", t + " original motion picture soundtrack", t + " bande originale"}
-+		if q.Season > 0 {
-+			queries = append([]string{fmt.Sprintf("%s season %d soundtrack", t, q.Season)}, queries...)
-+		}
-+		for _, qs := range queries {
-+			res, err := f.tidal.search(ctx, qs)
-+			if err != nil {
-+				return nil, err
-+			}
-+			for _, a := range res {
-+				if seen[a.ID] {
-+					continue
-+				}
-+				seen[a.ID] = true
-+				if s, ok := score(a, t, q.Season); ok {
-+					cands = append(cands, candidate{score: s, album: a, matched: t})
-+				}
-+			}
-+		}
-+	}
-+	best := pickBest(cands, q.Year)
-+	if best == nil {
-+		return nil, nil
-+	}
-+	album, _, err := f.tidal.album(ctx, best.album.ID)
-+	if err != nil {
-+		return nil, err
-+	}
-+	album.Matched = best.matched
-+	return album, nil
-+}
-+
-+// pickBest applies the release-year check (the search result carries the
-+// date) and the minimum score.
-+func pickBest(cands []candidate, year int) *candidate {
-+	var best *candidate
-+	for i := range cands {
-+		c := &cands[i]
-+		y, _ := strconv.Atoi(strings.SplitN(c.album.ReleaseDate, "-", 2)[0])
-+		if year > 0 && y > 0 {
-+			switch d := y - year; {
-+			case d >= -1 && d <= 1:
-+				c.score += 8
-+			case d < -1:
-+				c.score -= 20
-+			default:
-+				c.score -= min(20, 2*float64(d))
-+			}
-+		}
-+		if c.score >= minScore && (best == nil || c.score > best.score) {
-+			best = c
-+		}
-+	}
-+	return best
-+}
-diff --git a/web/package.json b/web/package.json
-index 5b43f8c49..669baf13c 100644
---- a/web/package.json
-+++ b/web/package.json
-@@ -37,6 +37,8 @@
-     "@formatjs/intl-displaynames": "^7.3.13",
-     "@tanstack/react-query": "^5.90.21",
-     "@tanstack/react-virtual": "^3.13.19",
-+    "@tidal-music/auth": "^1.7.0",
-+    "@tidal-music/player": "^0.20.1",
-     "@uiw/react-codemirror": "^4.25.10",
-     "@zip.js/zip.js": "^2.8.26",
-     "class-variance-authority": "^0.7.1",
-diff --git a/web/pnpm-lock.yaml b/web/pnpm-lock.yaml
-index 6938247de..dbd39ec69 100644
---- a/web/pnpm-lock.yaml
-+++ b/web/pnpm-lock.yaml
-@@ -75,6 +75,12 @@ importers:
-       '@tanstack/react-virtual':
-         specifier: ^3.13.19
-         version: 3.13.22(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
-+      '@tidal-music/auth':
-+        specifier: ^1.7.0
-+        version: 1.7.0
-+      '@tidal-music/player':
-+        specifier: ^0.20.1
-+        version: 0.20.1
-       '@uiw/react-codemirror':
-         specifier: ^4.25.10
-         version: 4.25.10(@babel/runtime@7.29.7)(@codemirror/autocomplete@6.20.3)(@codemirror/language@6.12.4)(@codemirror/lint@6.9.7)(@codemirror/search@6.7.1)(@codemirror/state@6.7.0)(@codemirror/theme-one-dark@6.1.3)(@codemirror/view@6.43.4)(codemirror@6.0.2)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
-@@ -1877,6 +1883,18 @@ packages:
-     peerDependencies:
-       '@testing-library/dom': '>=7.21.4'
- 
-+  '@tidal-music/auth@1.7.0':
-+    resolution: {integrity: sha512-Nb5bgm+LE2sMq57NpyeBKO89Z1Hvk8EkxQ10HZoKEMDSCy4ZHjaYcImN6OaG3kSG8I6J5s38yx/F7nu8HQPDUg==}
-+
-+  '@tidal-music/common@0.2.1':
-+    resolution: {integrity: sha512-23o83gxyXsXYNIydOsupO4+6MkW1ZZfnLFyxphoSCYuS6jXWulbOhiKTz3w8mqZP5+vHeXj6ZQ92gtWmDXCTZg==}
-+
-+  '@tidal-music/player@0.20.1':
-+    resolution: {integrity: sha512-rdxwMmc7YGkjA7g/9oYNLW50h+9mBJtdebZuP/2rzO7a01lMFx4t9UYHS3fRhLA2TWygwKtjY8TPNK35A6PVRA==}
-+
-+  '@tidal-music/true-time@0.3.1':
-+    resolution: {integrity: sha512-Kmxbe5gmmnwvrkIYfOVWZc/+tUqsScRXhk6rIrwXd92tusnRfI3M2OLR2G6Su6PFWUus0T2nJb/6ev5eGX+2UQ==}
-+
-   '@tsrs/darwin-arm64@0.18.0-ts7.1.0-dev.20260929':
-     resolution: {integrity: sha512-sAirMpaGA9uRQm2W+t4zC7PjnijNuFa4PCSIfLKKo0JyAUCRfnMeev0UGBQ9F3g+9Nz187tvikUs5Irh5+eajA==}
-     engines: {node: '>=16.20.0'}
-@@ -5099,6 +5117,17 @@ snapshots:
-     dependencies:
-       '@testing-library/dom': 10.4.1
- 
-+  '@tidal-music/auth@1.7.0':
-+    dependencies:
-+      '@tidal-music/common': 0.2.1
-+      '@tidal-music/true-time': 0.3.1
-+
-+  '@tidal-music/common@0.2.1': {}
-+
-+  '@tidal-music/player@0.20.1': {}
-+
-+  '@tidal-music/true-time@0.3.1': {}
-+
-   '@tsrs/darwin-arm64@0.18.0-ts7.1.0-dev.20260929':
-     optional: true
- 
-diff --git a/web/src/App.tsx b/web/src/App.tsx
-index 9956f0d50..d1abcaed2 100644
---- a/web/src/App.tsx
-+++ b/web/src/App.tsx
-@@ -91,6 +91,7 @@ const SettingsLayout = lazy(() => import("@/pages/SettingsLayout"));
- const SignedInSessions = lazy(() => import("@/pages/settings/SignedInSessions"));
- const Login = lazy(() => import("@/pages/Login"));
- const OAuthComplete = lazy(() => import("@/pages/OAuthComplete"));
-+const TidalCallback = lazy(() => import("@/pages/TidalCallback")); // sffs : connexion Tidal
- const ActivateDevice = lazy(() => import("@/pages/ActivateDevice"));
- const SetupWizard = lazy(() => import("@/pages/SetupWizard"));
- const Profiles = lazy(() => import("@/pages/Profiles"));
-@@ -539,6 +540,7 @@ function AppRoutes() {
-     <Routes>
-       <Route path="/login" element={<Login />} />
-       <Route path="/login/oauth-complete" element={<OAuthComplete />} />
-+      <Route path="/tidal-callback" element={<TidalCallback />} />
-       <Route path="/activate" element={<ActivateDevice />} />
-       <Route path="/setup" element={<SetupWizard />} />
-       <Route path="/signup" element={<Signup />} />
-diff --git a/web/src/lib/tidal.ts b/web/src/lib/tidal.ts
-new file mode 100644
-index 000000000..a9427d9f7
---- /dev/null
-+++ b/web/src/lib/tidal.ts
-@@ -0,0 +1,118 @@
-+// sffs : connexion Tidal du spectateur et lecteur officiel TIDAL (SDK
-+// @tidal-music/auth et @tidal-music/player). Chaque spectateur se connecte avec
-+// son propre compte ; seul l'identifiant public de l'application est utilisé
-+// ici (le secret reste sur le serveur). Avec un abonnement, les pistes sont
-+// lues en entier ; sinon TIDAL ne sert que des extraits.
-+import * as auth from "@tidal-music/auth";
-+import * as Player from "@tidal-music/player";
-+
-+const STORAGE_KEY = "silo-tidal";
-+const CLIENT_KEY = "silo-tidal-client";
-+const RETURN_KEY = "silo-tidal-return";
-+
-+let initPromise: Promise<void> | null = null;
-+let initClient = "";
-+
-+export function tidalRedirectUri(): string {
-+  return `${window.location.origin}/tidal-callback`;
-+}
-+
-+/** Prépare le SDK pour cette application (une seule fois par identifiant). */
-+export function tidalInit(clientId: string, scopes: string[]): Promise<void> {
-+  if (initPromise && initClient === clientId) return initPromise;
-+  initClient = clientId;
-+  try {
-+    localStorage.setItem(CLIENT_KEY, JSON.stringify({ clientId, scopes }));
-+  } catch {
-+    /* stockage indisponible */
-+  }
-+  initPromise = auth.init({ clientId, credentialsStorageKey: STORAGE_KEY, scopes }).then(() => {
-+    Player.setCredentialsProvider(auth.credentialsProvider);
-+    // Pas de statistiques d'écoute envoyées par cette application.
-+    Player.setEventSender({ sendEvent() {} } as unknown as Parameters<typeof Player.setEventSender>[0]);
-+  });
-+  return initPromise;
-+}
-+
-+/** Vrai si un compte Tidal est connecté dans ce navigateur. */
-+export async function tidalLoggedIn(): Promise<boolean> {
-+  try {
-+    const c = await auth.credentialsProvider.getCredentials();
-+    return !!c?.userId && !!c.token;
-+  } catch {
-+    return false;
-+  }
-+}
-+
-+/** Ouvre la page de connexion TIDAL, puis revient sur la page courante. */
-+export async function tidalLogin(clientId: string, scopes: string[]): Promise<void> {
-+  await tidalInit(clientId, scopes);
-+  try {
-+    sessionStorage.setItem(RETURN_KEY, window.location.pathname + window.location.search);
-+  } catch {
-+    /* stockage indisponible */
-+  }
-+  const url = await auth.initializeLogin({ redirectUri: tidalRedirectUri() });
-+  window.location.assign(url);
-+}
-+
-+/** Termine la connexion au retour de TIDAL ; renvoie l'adresse où revenir. */
-+export async function tidalFinishLogin(query: string): Promise<string> {
-+  let saved: { clientId: string; scopes: string[] } | null = null;
-+  try {
-+    saved = JSON.parse(localStorage.getItem(CLIENT_KEY) ?? "null");
-+  } catch {
-+    saved = null;
-+  }
-+  if (!saved?.clientId) throw new Error("Connexion Tidal non commencée depuis ce navigateur.");
-+  await tidalInit(saved.clientId, saved.scopes ?? []);
-+  await auth.finalizeLogin(query);
-+  let back = "/";
-+  try {
-+    back = sessionStorage.getItem(RETURN_KEY) || "/";
-+    sessionStorage.removeItem(RETURN_KEY);
-+  } catch {
-+    /* stockage indisponible */
-+  }
-+  return back;
-+}
-+
-+export function tidalLogout(): void {
-+  try {
-+    Player.reset();
-+  } catch {
-+    /* lecteur inactif */
-+  }
-+  auth.logout();
-+}
-+
-+// Dernière erreur émise par le lecteur (le chargement échoue sans exception :
-+// l'erreur n'arrive que par l'événement « error »).
-+let lastPlayerError: string | null = null;
-+Player.events.addEventListener("error", (e: Event) => {
-+  const d = (e as CustomEvent).detail as { errorCode?: string; errorId?: string; reason?: string } | undefined;
-+  lastPlayerError = [d?.errorCode, d?.errorId, d?.reason].filter(Boolean).join(" · ") || "erreur inconnue";
-+  console.error("Lecteur TIDAL :", d);
-+});
-+
-+/** Lit une piste de l'album (lecture complète avec un abonnement). */
-+export async function tidalPlayTrack(trackId: string, albumId: string): Promise<void> {
-+  lastPlayerError = null;
-+  await Player.load({ productId: trackId, productType: "track", sourceId: albumId, sourceType: "ALBUM" }, 0);
-+  try {
-+    await Player.play();
-+  } catch (e) {
-+    const why = lastPlayerError ?? (e instanceof Error ? e.message : String(e));
-+    throw new Error(`Tidal refuse la lecture : ${why}`);
-+  }
-+}
-+
-+export function tidalPause(): void {
-+  Player.pause();
-+}
-+
-+export function tidalResume(): Promise<void> {
-+  return Player.play();
-+}
-+
-+export const tidalEvents = Player.events;
 diff --git a/web/src/pages/ItemDetail/EpisodeContent.tsx b/web/src/pages/ItemDetail/EpisodeContent.tsx
 index 2a714b6c1..b76bdf1ee 100644
 --- a/web/src/pages/ItemDetail/EpisodeContent.tsx
@@ -1449,10 +994,10 @@ index 074f3a597..839e88c22 100644
            <CastCarousel cast={item.cast ?? []} crewGroups={crewGroups} limit={12} prefetchPeople />
 diff --git a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
 new file mode 100644
-index 000000000..9873a04d2
+index 000000000..f8d5b4366
 --- /dev/null
 +++ b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
-@@ -0,0 +1,285 @@
+@@ -0,0 +1,184 @@
 +import { useEffect, useRef, useState } from "react";
 +import { useQuery } from "@tanstack/react-query";
 +import { ExternalLink, Music, Pause, Play } from "lucide-react";
@@ -1460,10 +1005,9 @@ index 000000000..9873a04d2
 +import { THEME_MUSIC_INTERRUPT_EVENT } from "@/lib/themeMusic";
 +
 +// sffs : bande originale d'un film, d'une série ou d'une saison (album trouvé
-+// par le serveur sur Tidal, sinon sur Deezer ; lien de recherche Tunefind).
-+// Tidal : lecture complète par le lecteur officiel après connexion du
-+// spectateur à son compte. Deezer : extraits de 30 s. Textes en français : la
-+// section n'existe que sur ce serveur.
++// par le serveur sur Deezer, sinon dans Apple Music ; extraits de 30 s ; lien
++// de recherche Tunefind). Textes en français : la section n'existe que sur ce
++// serveur.
 +
 +interface SoundtrackTrack {
 +  title: string;
@@ -1471,7 +1015,6 @@ index 000000000..9873a04d2
 +  duration: number;
 +  preview?: string;
 +  link?: string;
-+  tidal_id?: string;
 +}
 +
 +interface SoundtrackAlbum {
@@ -1481,14 +1024,12 @@ index 000000000..9873a04d2
 +  cover?: string;
 +  link: string;
 +  source: string;
-+  tidal_id?: string;
++  apple_url?: string;
 +  tracks: SoundtrackTrack[];
 +}
 +
 +interface SoundtrackResponse {
 +  tunefind_url: string;
-+  tidal_client_id?: string;
-+  tidal_scopes?: string[];
 +  album?: SoundtrackAlbum | null;
 +}
 +
@@ -1500,8 +1041,6 @@ index 000000000..9873a04d2
 +}
 +
 +const COLLAPSED_TRACKS = 10;
-+
-+type TidalModule = typeof import("@/lib/tidal");
 +
 +async function fetchSoundtrack(
 +  q: Record<string, string>,
@@ -1536,88 +1075,15 @@ index 000000000..9873a04d2
 +  });
 +
 +  const audio = useRef<HTMLAudioElement | null>(null);
-+  const tidal = useRef<TidalModule | null>(null);
 +  const [playing, setPlaying] = useState<string | null>(null);
-+  const [paused, setPaused] = useState(false);
 +  const [expanded, setExpanded] = useState(false);
-+  const [tidalState, setTidalState] = useState<"unknown" | "out" | "in">("unknown");
-+  const [tidalError, setTidalError] = useState<string | null>(null);
 +
-+  const album = data?.album ?? null;
-+  const isTidal = album?.source === "Tidal" && !!album.tidal_id && !!data?.tidal_client_id;
-+  const tracks = album?.tracks ?? [];
-+
-+  // Tidal : module chargé seulement pour un album Tidal, état de connexion.
-+  useEffect(() => {
-+    if (!isTidal || !data?.tidal_client_id) return;
-+    let cancelled = false;
-+    import("@/lib/tidal")
-+      .then(async (m) => {
-+        tidal.current = m;
-+        await m.tidalInit(data.tidal_client_id!, data.tidal_scopes ?? []);
-+        const ok = await m.tidalLoggedIn();
-+        if (!cancelled) setTidalState(ok ? "in" : "out");
-+      })
-+      .catch(() => {
-+        if (!cancelled) setTidalState("out");
-+      });
-+    return () => {
-+      cancelled = true;
-+    };
-+  }, [isTidal, data?.tidal_client_id, data?.tidal_scopes]);
-+
-+  // Fin d'une piste Tidal : piste suivante de l'album.
-+  useEffect(() => {
-+    const m = tidal.current;
-+    if (!isTidal || tidalState !== "in" || !m) return;
-+    const onEnded = () => {
-+      const i = tracks.findIndex((t) => t.tidal_id === playing);
-+      const next = i >= 0 ? tracks[i + 1] : undefined;
-+      if (next?.tidal_id && album?.tidal_id) {
-+        setPlaying(next.tidal_id);
-+        void m.tidalPlayTrack(next.tidal_id, album.tidal_id).catch(() => setPlaying(null));
-+      } else {
-+        setPlaying(null);
-+      }
-+    };
-+    m.tidalEvents.addEventListener("ended", onEnded);
-+    return () => m.tidalEvents.removeEventListener("ended", onEnded);
-+  }, [isTidal, tidalState, tracks, playing, album?.tidal_id]);
-+
-+  useEffect(
-+    () => () => {
-+      audio.current?.pause();
-+      tidal.current?.tidalPause();
-+    },
-+    [],
-+  );
++  useEffect(() => () => audio.current?.pause(), []);
 +
 +  if (!data) return null;
++  const album = data.album ?? null;
 +
-+  const playTidal = (t: SoundtrackTrack) => {
-+    const m = tidal.current;
-+    if (!m || !t.tidal_id || !album?.tidal_id) return;
-+    setTidalError(null);
-+    if (playing === t.tidal_id) {
-+      if (paused) {
-+        void m.tidalResume();
-+        setPaused(false);
-+      } else {
-+        m.tidalPause();
-+        setPaused(true);
-+      }
-+      return;
-+    }
-+    document.dispatchEvent(new Event(THEME_MUSIC_INTERRUPT_EVENT));
-+    setPlaying(t.tidal_id);
-+    setPaused(false);
-+    m.tidalPlayTrack(t.tidal_id, album.tidal_id).catch((e: unknown) => {
-+      setPlaying(null);
-+      setTidalError(e instanceof Error ? e.message : "Lecture Tidal impossible");
-+    });
-+  };
-+
-+  const playPreview = (url: string) => {
++  const toggle = (url: string) => {
 +    if (!audio.current) {
 +      audio.current = new Audio();
 +      audio.current.addEventListener("ended", () => setPlaying(null));
@@ -1633,8 +1099,9 @@ index 000000000..9873a04d2
 +    setPlaying(url);
 +  };
 +
++  const tracks = album?.tracks ?? [];
 +  const shown = expanded ? tracks : tracks.slice(0, COLLAPSED_TRACKS);
-+  const tidalReady = isTidal && tidalState === "in";
++  const link = "hover:text-foreground underline";
 +
 +  return (
 +    <div>
@@ -1662,74 +1129,51 @@ index 000000000..9873a04d2
 +            <p className="font-medium">{album.title}</p>
 +            <p className="text-muted-foreground text-sm">
 +              {album.artist}
-+              {album.year ? ` · ${album.year}` : ""} ·{" "}
-+              <a href={album.link} target="_blank" rel="noopener noreferrer" className="hover:text-foreground underline">
-+                Ouvrir dans {album.source}
-+              </a>
++              {album.year ? ` · ${album.year}` : ""}
 +            </p>
-+            {isTidal && tidalState === "out" && (
++            <p className="text-muted-foreground mt-1 flex flex-wrap gap-x-4 text-sm">
++              <a href={album.link} target="_blank" rel="noopener noreferrer" className={link}>
++                Écouter sur {album.source}
++              </a>
++              {album.apple_url && album.apple_url !== album.link && (
++                <a href={album.apple_url} target="_blank" rel="noopener noreferrer" className={link}>
++                  Écouter sur Apple Music
++                </a>
++              )}
++            </p>
++            <ol className="mt-3 divide-y divide-white/5">
++              {shown.map((t, i) => (
++                <li key={`${i}-${t.title}`} className="flex items-center gap-3 py-1.5 text-sm">
++                  <span className="text-muted-foreground w-6 text-end tabular-nums">{i + 1}</span>
++                  {t.preview ? (
++                    <button
++                      type="button"
++                      onClick={() => toggle(t.preview!)}
++                      className="hover:bg-muted inline-flex h-7 w-7 items-center justify-center rounded-full"
++                      aria-label={playing === t.preview ? `Pause : ${t.title}` : `Écouter un extrait : ${t.title}`}
++                    >
++                      {playing === t.preview ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
++                    </button>
++                  ) : (
++                    <span className="h-7 w-7" />
++                  )}
++                  <span className="min-w-0 flex-1 truncate">
++                    {t.title}
++                    {t.artist && t.artist !== album.artist && <span className="text-muted-foreground"> · {t.artist}</span>}
++                  </span>
++                  <span className="text-muted-foreground tabular-nums">{duration(t.duration)}</span>
++                </li>
++              ))}
++            </ol>
++            {tracks.length > COLLAPSED_TRACKS && (
 +              <button
 +                type="button"
-+                onClick={() => void tidal.current?.tidalLogin(data.tidal_client_id!, data.tidal_scopes ?? [])}
-+                className="bg-foreground text-background mt-3 rounded-md px-3 py-1.5 text-sm font-medium"
++                onClick={() => setExpanded(!expanded)}
++                className="text-muted-foreground hover:text-foreground mt-2 text-sm underline"
 +              >
-+                Se connecter à Tidal pour écouter l'album
++                {expanded ? "Moins de pistes" : `Voir les ${tracks.length} pistes`}
 +              </button>
 +            )}
-+            {tidalError && <p className="mt-2 text-sm text-red-400">{tidalError}</p>}
-+            <ol className="mt-3 divide-y divide-white/5">
-+              {shown.map((t, i) => {
-+                const key = isTidal ? t.tidal_id : t.preview;
-+                const canPlay = isTidal ? tidalReady && !!t.tidal_id : !!t.preview;
-+                const active = !!key && playing === key && !(isTidal && paused);
-+                return (
-+                  <li key={`${i}-${t.title}`} className="flex items-center gap-3 py-1.5 text-sm">
-+                    <span className="text-muted-foreground w-6 text-end tabular-nums">{i + 1}</span>
-+                    {canPlay ? (
-+                      <button
-+                        type="button"
-+                        onClick={() => (isTidal ? playTidal(t) : playPreview(t.preview!))}
-+                        className="hover:bg-muted inline-flex h-7 w-7 items-center justify-center rounded-full"
-+                        aria-label={active ? `Pause : ${t.title}` : `Écouter : ${t.title}`}
-+                      >
-+                        {active ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-+                      </button>
-+                    ) : (
-+                      <span className="h-7 w-7" />
-+                    )}
-+                    <span className="min-w-0 flex-1 truncate">
-+                      {t.title}
-+                      {t.artist && t.artist !== album.artist && <span className="text-muted-foreground"> · {t.artist}</span>}
-+                    </span>
-+                    <span className="text-muted-foreground tabular-nums">{duration(t.duration)}</span>
-+                  </li>
-+                );
-+              })}
-+            </ol>
-+            <div className="mt-2 flex flex-wrap gap-4 text-sm">
-+              {tracks.length > COLLAPSED_TRACKS && (
-+                <button
-+                  type="button"
-+                  onClick={() => setExpanded(!expanded)}
-+                  className="text-muted-foreground hover:text-foreground underline"
-+                >
-+                  {expanded ? "Moins de pistes" : `Voir les ${tracks.length} pistes`}
-+                </button>
-+              )}
-+              {tidalReady && (
-+                <button
-+                  type="button"
-+                  onClick={() => {
-+                    tidal.current?.tidalLogout();
-+                    setPlaying(null);
-+                    setTidalState("out");
-+                  }}
-+                  className="text-muted-foreground hover:text-foreground underline"
-+                >
-+                  Se déconnecter de Tidal
-+                </button>
-+              )}
-+            </div>
 +          </div>
 +        </div>
 +      ) : (
@@ -1738,65 +1182,6 @@ index 000000000..9873a04d2
 +    </div>
 +  );
 +}
-diff --git a/web/src/pages/TidalCallback.tsx b/web/src/pages/TidalCallback.tsx
-new file mode 100644
-index 000000000..b2c4c8ddd
---- /dev/null
-+++ b/web/src/pages/TidalCallback.tsx
-@@ -0,0 +1,39 @@
-+import { useEffect, useState } from "react";
-+import { useNavigate } from "react-router";
-+import { tidalFinishLogin } from "@/lib/tidal";
-+
-+// sffs : retour de la page de connexion TIDAL (bande originale des fiches).
-+export default function TidalCallback() {
-+  const navigate = useNavigate();
-+  const [error, setError] = useState<string | null>(null);
-+
-+  useEffect(() => {
-+    let cancelled = false;
-+    tidalFinishLogin(window.location.search)
-+      .then((back) => {
-+        if (!cancelled) navigate(back, { replace: true });
-+      })
-+      .catch((e: unknown) => {
-+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
-+      });
-+    return () => {
-+      cancelled = true;
-+    };
-+  }, [navigate]);
-+
-+  return (
-+    <div className="flex min-h-screen flex-col items-center justify-center gap-3 p-6 text-center">
-+      {error ? (
-+        <>
-+          <p className="font-medium">Connexion à Tidal impossible</p>
-+          <p className="text-muted-foreground text-sm">{error}</p>
-+          <button type="button" className="underline" onClick={() => navigate("/", { replace: true })}>
-+            Revenir à l'accueil
-+          </button>
-+        </>
-+      ) : (
-+        <p className="text-muted-foreground">Connexion à Tidal…</p>
-+      )}
-+    </div>
-+  );
-+}
-diff --git a/web/vite.config.ts b/web/vite.config.ts
-index 7bc0aa010..025c1cbaf 100644
---- a/web/vite.config.ts
-+++ b/web/vite.config.ts
-@@ -305,6 +305,9 @@ export default defineConfig(({ mode }) => {
-       // Reported in X-Silo-Client-Version on every v2 request (src/api/v2/request.ts).
-       __SILO_WEB_VERSION__: JSON.stringify(webVersion),
-     },
-+    // sffs : le lecteur TIDAL (@tidal-music/player, chargé seulement à
-+    // l'ouverture d'un album Tidal) utilise un await de niveau module.
-+    esbuild: { supported: { "top-level-await": true } },
-     build: {
-       // A font inlined into the CSS downloads for everyone, defeating the
-       // unicode-range subsets in src/fonts.css, so fonts always stay files.
 -- 
 2.56.1
 
