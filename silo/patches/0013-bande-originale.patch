@@ -1,4 +1,4 @@
-From 8a632893b346738a3353217f9682cf2941122fd4 Mon Sep 17 00:00:00 2001
+From e1f2f0747fa12441e68987d172b6f26f34b41dc2 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 20:23:43 +0000
 Subject: [PATCH 13/13] sffs : bande originale dans les fiches (Deezer, Apple
@@ -11,7 +11,10 @@ Les fiches de film, de série et d'épisode de Silo Web montrent une section
 « Bande originale » : un lien de recherche Tunefind (chansons par scène) et
 l'album de la bande originale, cherché sur Deezer, sinon dans Apple Music
 (API publique iTunes Search, sans clé), avec la liste complète des pistes,
-leurs extraits de 30 s et des liens d'écoute (Deezer, Apple Music).
+leurs extraits de 30 s et des liens d'écoute (Deezer, Apple Music). Quand
+l'album existe dans Apple Music, le lecteur officiel intégrable d'Apple
+(embed.music.apple.com, autorisé dans frame-src) lit les morceaux en entier
+pour un abonné connecté.
 
 Le serveur (GET /api/v2/sffs/soundtrack) écarte reprises, versions piano,
 jeux et compilations « inspired », vérifie l'année et ne renvoie rien sous
@@ -22,17 +25,18 @@ d'après les types Go.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01QiNjz8ENRovRK1ZntjpaNw
 ---
- contracts/api/v2/openapi.json                 | 232 ++++++++++++
+ contracts/api/v2/openapi.json                 | 236 ++++++++++++
  internal/apiv2/document.go                    |   1 +
- internal/apiv2/sffs_soundtrack.go             |  78 ++++
+ internal/apiv2/sffs_soundtrack.go             |  79 ++++
+ internal/server/frontend.go                   |   3 +-
  internal/soundtrack/apple.go                  | 114 ++++++
- internal/soundtrack/soundtrack.go             | 339 ++++++++++++++++++
+ internal/soundtrack/soundtrack.go             | 341 ++++++++++++++++++
  internal/soundtrack/soundtrack_test.go        |  67 ++++
  web/src/pages/ItemDetail/EpisodeContent.tsx   |  10 +
  web/src/pages/ItemDetail/MovieContent.tsx     |   4 +
  web/src/pages/ItemDetail/SeriesContent.tsx    |   4 +
- .../components/SoundtrackSection.tsx          | 184 ++++++++++
- 10 files changed, 1033 insertions(+)
+ .../components/SoundtrackSection.tsx          | 218 +++++++++++
+ 11 files changed, 1076 insertions(+), 1 deletion(-)
  create mode 100644 internal/apiv2/sffs_soundtrack.go
  create mode 100644 internal/soundtrack/apple.go
  create mode 100644 internal/soundtrack/soundtrack.go
@@ -40,10 +44,10 @@ Claude-Session: https://claude.ai/code/session_01QiNjz8ENRovRK1ZntjpaNw
  create mode 100644 web/src/pages/ItemDetail/components/SoundtrackSection.tsx
 
 diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
-index 60b09afd8..8701a2c4b 100644
+index 60b09afd8..567bd49e0 100644
 --- a/contracts/api/v2/openapi.json
 +++ b/contracts/api/v2/openapi.json
-@@ -60735,6 +60735,92 @@
+@@ -60735,6 +60735,96 @@
          ],
          "type": "object"
        },
@@ -66,6 +70,10 @@ index 60b09afd8..8701a2c4b 100644
 +      "SffsSoundtrackAlbum": {
 +        "additionalProperties": false,
 +        "properties": {
++          "apple_id": {
++            "description": "Apple Music album ID, for the embeddable Apple Music player",
++            "type": "string"
++          },
 +          "apple_url": {
 +            "description": "The soundtrack in Apple Music",
 +            "type": "string"
@@ -136,7 +144,7 @@ index 60b09afd8..8701a2c4b 100644
        "Shuffle": {
          "additionalProperties": false,
          "properties": {
-@@ -250084,6 +250170,152 @@
+@@ -250084,6 +250174,152 @@
          "x-silo-service-backed": true
        }
      },
@@ -303,10 +311,10 @@ index d1b13cecb..4da6143bc 100644
  	registerAdminTasks(reg)
 diff --git a/internal/apiv2/sffs_soundtrack.go b/internal/apiv2/sffs_soundtrack.go
 new file mode 100644
-index 000000000..e0ff2640b
+index 000000000..afe57b577
 --- /dev/null
 +++ b/internal/apiv2/sffs_soundtrack.go
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,79 @@
 +package apiv2
 +
 +// sffs : bande originale d'un film, d'une série ou d'un épisode pour les fiches de
@@ -349,6 +357,7 @@ index 000000000..e0ff2640b
 +	Link     string                `json:"link"`
 +	Source   string                `json:"source" doc:"Deezer or Apple Music"`
 +	AppleURL string                `json:"apple_url,omitempty" doc:"The soundtrack in Apple Music"`
++	AppleID  string                `json:"apple_id,omitempty" doc:"Apple Music album ID, for the embeddable Apple Music player"`
 +	Tracks   []SffsSoundtrackTrack `json:"tracks"`
 +}
 +
@@ -376,7 +385,7 @@ index 000000000..e0ff2640b
 +			}
 +			if album != nil {
 +				a := &SffsSoundtrackAlbum{Title: album.Title, Artist: album.Artist, Year: album.Year, Cover: album.Cover,
-+					Link: album.Link, Source: album.Source, AppleURL: album.AppleURL, Tracks: make([]SffsSoundtrackTrack, 0, len(album.Tracks))}
++					Link: album.Link, Source: album.Source, AppleURL: album.AppleURL, AppleID: album.AppleID, Tracks: make([]SffsSoundtrackTrack, 0, len(album.Tracks))}
 +				for _, t := range album.Tracks {
 +					a.Tracks = append(a.Tracks, SffsSoundtrackTrack(t))
 +				}
@@ -385,9 +394,23 @@ index 000000000..e0ff2640b
 +			return out, nil
 +		})
 +}
+diff --git a/internal/server/frontend.go b/internal/server/frontend.go
+index 48107ff48..178a3c949 100644
+--- a/internal/server/frontend.go
++++ b/internal/server/frontend.go
+@@ -66,7 +66,8 @@ const frontendContentSecurityPolicy = "default-src 'self'; " +
+ 	"media-src 'self' blob: http: https:; " +
+ 	"connect-src 'self' ws: wss: http: https:; " +
+ 	"worker-src 'self' blob:; " +
+-	"frame-src 'self' blob: https://www.youtube-nocookie.com; " +
++	// sffs : lecteur Apple Music intégré (bande originale des fiches, patch 0013).
++	"frame-src 'self' blob: https://www.youtube-nocookie.com https://embed.music.apple.com; " +
+ 	"object-src 'none'; " +
+ 	"base-uri 'self'; " +
+ 	"form-action 'self'"
 diff --git a/internal/soundtrack/apple.go b/internal/soundtrack/apple.go
 new file mode 100644
-index 000000000..7c6a7f6cf
+index 000000000..2f626828e
 --- /dev/null
 +++ b/internal/soundtrack/apple.go
 @@ -0,0 +1,114 @@
@@ -468,7 +491,7 @@ index 000000000..7c6a7f6cf
 +	year, _ := strconv.Atoi(strings.SplitN(it.ReleaseDate, "-", 2)[0])
 +	out := &Album{Title: it.CollectionName, Artist: it.ArtistName, Year: year, Link: it.CollectionViewURL,
 +		Cover: strings.Replace(it.ArtworkURL100, "100x100bb", "600x600bb", 1), Source: "Apple Music",
-+		Matched: best.matched, AppleURL: it.CollectionViewURL, Tracks: []Track{}}
++		Matched: best.matched, AppleURL: it.CollectionViewURL, AppleID: strconv.FormatInt(it.CollectionID, 10), Tracks: []Track{}}
 +	songs, err := f.itunes(ctx, "/lookup", url.Values{"id": {strconv.FormatInt(it.CollectionID, 10)}, "entity": {"song"}, "limit": {"300"}})
 +	if err == nil {
 +		for _, s := range songs {
@@ -507,10 +530,10 @@ index 000000000..7c6a7f6cf
 +}
 diff --git a/internal/soundtrack/soundtrack.go b/internal/soundtrack/soundtrack.go
 new file mode 100644
-index 000000000..176f43f54
+index 000000000..a8fd1be09
 --- /dev/null
 +++ b/internal/soundtrack/soundtrack.go
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,341 @@
 +// Package soundtrack finds the official soundtrack album of a film or a series
 +// season on Deezer (public API, no key) for the detail pages of Silo Web.
 +//
@@ -559,6 +582,8 @@ index 000000000..176f43f54
 +	Matched string  `json:"matched"` // title the album was found by
 +	// AppleURL opens the same soundtrack in Apple Music (iTunes Search API).
 +	AppleURL string `json:"apple_url,omitempty"`
++	// AppleID is the Apple Music album ID, for the embeddable Apple Music player.
++	AppleID string `json:"apple_id,omitempty"`
 +}
 +
 +// Query names the work: its titles (display, original), its year (the
@@ -636,7 +661,7 @@ index 000000000..176f43f54
 +		if album == nil {
 +			album = apple
 +		} else {
-+			album.AppleURL = apple.Link
++			album.AppleURL, album.AppleID = apple.Link, apple.AppleID
 +		}
 +	} else if album == nil && err != nil {
 +		return nil, err
@@ -994,10 +1019,10 @@ index 074f3a597..839e88c22 100644
            <CastCarousel cast={item.cast ?? []} crewGroups={crewGroups} limit={12} prefetchPeople />
 diff --git a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
 new file mode 100644
-index 000000000..f8d5b4366
+index 000000000..756568748
 --- /dev/null
 +++ b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,218 @@
 +import { useEffect, useRef, useState } from "react";
 +import { useQuery } from "@tanstack/react-query";
 +import { ExternalLink, Music, Pause, Play } from "lucide-react";
@@ -1025,6 +1050,7 @@ index 000000000..f8d5b4366
 +  link: string;
 +  source: string;
 +  apple_url?: string;
++  apple_id?: string;
 +  tracks: SoundtrackTrack[];
 +}
 +
@@ -1077,6 +1103,7 @@ index 000000000..f8d5b4366
 +  const audio = useRef<HTMLAudioElement | null>(null);
 +  const [playing, setPlaying] = useState<string | null>(null);
 +  const [expanded, setExpanded] = useState(false);
++  const [appleOpen, setAppleOpen] = useState(false);
 +
 +  useEffect(() => () => audio.current?.pause(), []);
 +
@@ -1141,6 +1168,38 @@ index 000000000..f8d5b4366
 +                </a>
 +              )}
 +            </p>
++            {album.apple_id && (
++              <div className="mt-3">
++                <button
++                  type="button"
++                  onClick={() => {
++                    audio.current?.pause();
++                    setPlaying(null);
++                    if (!appleOpen) document.dispatchEvent(new Event(THEME_MUSIC_INTERRUPT_EVENT));
++                    setAppleOpen(!appleOpen);
++                  }}
++                  className="bg-foreground text-background rounded-md px-3 py-1.5 text-sm font-medium"
++                >
++                  {appleOpen ? "Fermer le lecteur Apple Music" : "Écouter l'album en entier avec Apple Music"}
++                </button>
++                {appleOpen && (
++                  <>
++                    {/* Lecteur officiel d'Apple : morceaux complets pour un abonné connecté à
++                        Apple Music dans ce navigateur, extraits sinon. */}
++                    <iframe
++                      title={`Apple Music : ${album.title}`}
++                      src={`https://embed.music.apple.com/fr/album/${album.apple_id}?app=music&theme=dark`}
++                      allow="autoplay *; encrypted-media *; fullscreen *; clipboard-write"
++                      sandbox="allow-forms allow-popups allow-same-origin allow-scripts allow-storage-access-by-user-activation allow-top-navigation-by-user-activation"
++                      className="mt-3 h-[450px] w-full max-w-[660px] overflow-hidden rounded-xl border-0"
++                    />
++                    <p className="text-muted-foreground mt-1 text-xs">
++                      Connecte-toi à Apple Music dans le lecteur pour écouter les morceaux en entier.
++                    </p>
++                  </>
++                )}
++              </div>
++            )}
 +            <ol className="mt-3 divide-y divide-white/5">
 +              {shown.map((t, i) => (
 +                <li key={`${i}-${t.title}`} className="flex items-center gap-3 py-1.5 text-sm">
