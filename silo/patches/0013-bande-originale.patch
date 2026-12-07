@@ -1,4 +1,4 @@
-From 806087f7aad6e36b716eca055db728725676f402 Mon Sep 17 00:00:00 2001
+From 17bbb0f010e99efe32af7b19837712ef935ef9ed Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 20:23:43 +0000
 Subject: [PATCH 13/13] sffs : bande originale dans les fiches (Tidal ou
@@ -828,7 +828,7 @@ index 000000000..a3fe3da09
 +}
 diff --git a/internal/soundtrack/tidal.go b/internal/soundtrack/tidal.go
 new file mode 100644
-index 000000000..06c487f3b
+index 000000000..9854d9cfb
 --- /dev/null
 +++ b/internal/soundtrack/tidal.go
 @@ -0,0 +1,335 @@
@@ -880,7 +880,7 @@ index 000000000..06c487f3b
 +		c.CountryCode = "FR"
 +	}
 +	if len(c.Scopes) == 0 {
-+		c.Scopes = []string{"user.read", "playback"}
++		c.Scopes = []string{"playback"} // seul scope nécessaire à la lecture (user.read : erreur 1002 s'il n'est pas accordé)
 +	}
 +	return &c
 +}
