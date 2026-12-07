@@ -839,6 +839,9 @@ type resolver struct {
 	client *http.Client
 	mu     sync.Mutex
 	cache  map[string]resolved
+	// alkoDown : fichiers des Alkodiques dont le lien a échoué à la lecture, mis de côté
+	// alkoDownTTL (une remplaçante est choisie à leur place, cache.go).
+	alkoDown map[string]time.Time
 }
 
 type resolved struct {
@@ -850,9 +853,10 @@ const resolveTTL = 2 * time.Hour
 
 func newResolver(cfg config) *resolver {
 	return &resolver{
-		cfg:   cfg,
-		cc:    &cacheChecker{entries: map[string]*cacheEntry{}, client: &http.Client{Timeout: 90 * time.Second}},
-		cache: map[string]resolved{},
+		cfg:      cfg,
+		cc:       &cacheChecker{entries: map[string]*cacheEntry{}, client: &http.Client{Timeout: 90 * time.Second}},
+		cache:    map[string]resolved{},
+		alkoDown: map[string]time.Time{},
 		client: &http.Client{
 			// On ne suit pas la redirection : on veut l'URL finale du débrideur.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -961,6 +965,16 @@ func (r *resolver) resolve(ctx context.Context, v *version, fresh bool) (string,
 	if err != nil {
 		return "", fmt.Errorf("streamfusion: %w", redactErr(err))
 	}
+	// Fichier des Alkodiques qui ne répond pas comme prévu : mis de côté, une remplaçante
+	// (torrent en cache, release Usenet) est choisie au prochain contrôle (cache.go).
+	alkoFailed := func(reason string) {
+		if isAlko(v) && sub == nil {
+			r.mu.Lock()
+			r.alkoDown[v.infoHash] = time.Now()
+			r.mu.Unlock()
+			log.Printf("Alkodiques indisponible : %s %q (%s), remplaçante cherchée", v.id, v.name, reason)
+		}
+	}
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 	resp.Body.Close()
 	var final string
@@ -973,6 +987,7 @@ func (r *resolver) resolve(ctx context.Context, v *version, fresh bool) (string,
 		final = loc.String()
 		if strings.Contains(final, "/static/videos/") {
 			// Vidéo d'attente de StreamFusion (« téléchargement en cours ») : pas en cache.
+			alkoFailed("vidéo d'attente de StreamFusion")
 			r.markUncached(v)
 			return "", errNotCached
 		}
@@ -980,6 +995,9 @@ func (r *resolver) resolve(ctx context.Context, v *version, fresh bool) (string,
 		// StreamFusion sert lui-même le flux (proxy) : on lit par lui.
 		final = target
 	default:
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 || resp.StatusCode == http.StatusServiceUnavailable {
+			alkoFailed(fmt.Sprintf("statut %d", resp.StatusCode))
+		}
 		return "", fmt.Errorf("streamfusion: statut %d", resp.StatusCode)
 	}
 	log.Printf("resolve %s (%s) -> %s en %s", v.id, v.infoHash[:8], hostOf(final), time.Since(t0).Round(time.Millisecond))
@@ -1430,7 +1448,18 @@ func (f *fileNode) learnSize(ctx context.Context, tail bool) {
 	rf := f.remote(cctx, false)
 	if err := rf.prefetch(cctx, tail); err != nil {
 		log.Printf("taille %s : %v", f.v.id, redactErr(err))
-		return
+		// Fichier des Alkodiques mis de côté pendant cet essai : on recommence avec sa remplaçante.
+		if !isAlko(f.v) || !f.st.res.isAlkoDown(f.v) || f.st.res.substituted(f.v) {
+			return
+		}
+		rf = f.remote(cctx, false)
+		if !f.st.res.substituted(f.v) {
+			return
+		}
+		if err := rf.prefetch(cctx, tail); err != nil {
+			log.Printf("taille %s (remplaçante) : %v", f.v.id, redactErr(err))
+			return
+		}
 	}
 	f.v.sizeExact = true
 }

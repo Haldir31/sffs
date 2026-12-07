@@ -123,7 +123,7 @@ func (r *resolver) cached(ctx context.Context, v *version) bool {
 	if r.cachedDebrid(ctx, v) {
 		return true
 	}
-	if isAlko(v) || isUsenet(v) {
+	if isUsenet(v) {
 		return false
 	}
 	s := usenet.substitute(ctx, v)
@@ -142,8 +142,30 @@ func (r *resolver) cached(ctx context.Context, v *version) bool {
 
 func isUsenetSub(s *streamSrc) bool { return s != nil && strings.HasPrefix(s.hash, usenetPrefix) }
 
+const alkoDownTTL = 6 * time.Hour
+
+// isAlkoDown : fichier des Alkodiques mis de côté après un échec de lien.
+func (r *resolver) isAlkoDown(v *version) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.alkoDown[v.infoHash]
+	if ok && time.Since(t) > alkoDownTTL {
+		delete(r.alkoDown, v.infoHash)
+		return false
+	}
+	return ok
+}
+
 func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
-	if isAlko(v) { // stocké chez AllDebrid : toujours lisible
+	alkoDown := isAlko(v) && r.isAlkoDown(v)
+	if isAlko(v) && !alkoDown { // stocké chez AllDebrid : toujours lisible
+		if v.sub != nil { // remplaçante d'un échec passé : retour au fichier
+			r.mu.Lock()
+			v.sub = nil
+			v.size, v.sizeExact = v.origSize, v.origExact
+			delete(r.cache, v.id)
+			r.mu.Unlock()
+		}
 		stats.playStatus(v.id, "cache", "", "")
 		return true
 	}
@@ -183,7 +205,7 @@ func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 		stats.playStatus(v.id, "substitution", v.sub.file, v.sub.bucket)
 		return true
 	}
-	if e.instant[v.infoHash] {
+	if e.instant[v.infoHash] && !alkoDown {
 		if v.sub != nil { // la remplaçante n'est plus en cache : on revient à l'original
 			v.sub = nil
 			v.size, v.sizeExact = v.origSize, v.origExact
@@ -223,7 +245,7 @@ func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 	if v.origExact {
 		for i := range e.srcs {
 			s := e.srcs[i]
-			if s.instant && s.size > 0 && uint64(s.size) == v.origSize {
+			if s.instant && s.size > 0 && uint64(s.size) == v.origSize && s.hash != v.infoHash {
 				log.Printf("substitution %s %q -> %s %q (%s, même fichier)", v.id, v.name, short8(s.hash), s.file, s.bucket)
 				v.sub = &s
 				v.sizeExact = false
@@ -236,7 +258,7 @@ func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 	// Un REMUX hors cache est remplacé d'abord par un autre REMUX en cache de même qualité.
 	for i := range e.srcs {
 		s := e.srcs[i]
-		if v.remux && s.instant && s.remux && s.bucket == v.bucket {
+		if v.remux && s.instant && s.remux && s.bucket == v.bucket && s.hash != v.infoHash {
 			log.Printf("substitution %s %q -> %s %q (%s, remux)", v.id, v.name, short8(s.hash), s.file, s.bucket)
 			v.sub = &s
 			v.sizeExact = false
@@ -250,7 +272,7 @@ func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 		best := -1
 		for i := range e.srcs {
 			s := e.srcs[i]
-			if s.instant && s.bucket == b && (best < 0 || substituteRank(orig, s.file) < substituteRank(orig, e.srcs[best].file)) {
+			if s.instant && s.hash != v.infoHash && s.bucket == b && (best < 0 || substituteRank(orig, s.file) < substituteRank(orig, e.srcs[best].file)) {
 				best = i
 			}
 		}
