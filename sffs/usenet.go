@@ -147,6 +147,35 @@ type usenetSvc struct {
 	busy  map[string]chan struct{}
 	want  chan gateKey
 	texts chan string
+
+	// Suivi pour l'interface web (view).
+	events   []usenetEvent         // dernières récupérations de NZB
+	polls    map[string]usenetPoll // "indexeur|films" -> dernier passage de la veille
+	searches []usenetEvent         // dernières recherches (titre, texte)
+}
+
+type usenetEvent struct {
+	At      time.Time `json:"at"`
+	What    string    `json:"what"`
+	Indexer string    `json:"indexer,omitempty"`
+	Result  string    `json:"result"`
+	OK      bool      `json:"ok"`
+	Ms      int64     `json:"ms,omitempty"`
+}
+
+type usenetPoll struct {
+	At    time.Time `json:"at"`
+	Fresh int       `json:"fresh"`
+	Error string    `json:"error,omitempty"`
+}
+
+func (s *usenetSvc) note(list *[]usenetEvent, e usenetEvent) {
+	s.mu.Lock()
+	*list = append(*list, e)
+	if len(*list) > 30 {
+		*list = (*list)[len(*list)-30:]
+	}
+	s.mu.Unlock()
 }
 
 // usenet : nil tant que SFFS_USENET n'est pas activé (toutes les méthodes l'acceptent).
@@ -174,6 +203,7 @@ func configureUsenet(cfg config, dataDir string) {
 	s := &usenetSvc{cfg: uc, sffs: cfg, path: envOr("SFFS_USENET_STATE", filepath.Join(dataDir, "usenet-state.json")),
 		http:  &http.Client{Timeout: 90 * time.Second},
 		busy:  map[string]chan struct{}{},
+		polls: map[string]usenetPoll{},
 		want:  make(chan gateKey, 256),
 		texts: make(chan string, 32),
 	}
@@ -410,8 +440,6 @@ func (s *usenetSvc) refsOf(series bool, ids []int64) map[int64][]*usenetRef {
 	return out
 }
 
-func (s *usenetSvc) showTitles() bool { return s != nil && s.cfg.ShowTitles }
-
 func (s *usenetSvc) isDead(key string) bool {
 	if s == nil {
 		return true
@@ -459,8 +487,11 @@ func usenetVersion(cfg config, r *usenetRef, season, episode int, size int64) *v
 	}
 	name := r.Name
 	ext := strings.ToLower(pathExt(name))
-	if !videoExt[ext] {
-		ext = ".mkv"
+	base := name
+	if videoExt[ext] {
+		base = strings.TrimSuffix(name, pathExt(name))
+	} else {
+		ext = ".mkv" // « .264-GROUPE » n'est pas une extension
 	}
 	exact := false
 	if n, ok := usenet.knownSize(key, season, episode); ok {
@@ -499,9 +530,9 @@ func usenetVersion(cfg config, r *usenetRef, season, episode int, size int64) *v
 				return ' '
 			}
 			return c
-		}, strings.TrimSuffix(name, pathExt(name)))), " ")) + fmt.Sprintf("|%d", size/(100<<20)),
+		}, base)), " ")) + fmt.Sprintf("|%d", size/(100<<20)),
 	}
-	v.name = versionFileName(strings.TrimSuffix(name, pathExt(name))+ext, "nzb"+key)
+	v.name = versionFileName(base+ext, "nzb"+key)
 	return v
 }
 
@@ -740,9 +771,11 @@ func (s *usenetSvc) pollHead(ix usenetIndexer, cats string, series bool) {
 	head := s.st.Head[hk]
 	s.mu.Unlock()
 	newest := head
+	pollErr := ""
 	for page := 0; page < headPages; page++ {
 		items, err := s.query(ctx, ix, url.Values{"t": {"search"}, "cat": {cats}, "offset": {strconv.Itoa(page * ix.Page)}})
 		if err != nil {
+			pollErr = err.Error()
 			if !errors.Is(err, errBudget) {
 				log.Printf("usenet : veille %v", err)
 			}
@@ -771,11 +804,23 @@ func (s *usenetSvc) pollHead(ix usenetIndexer, cats string, series bool) {
 			break
 		}
 	}
+	s.mu.Lock()
 	if newest.After(head) {
-		s.mu.Lock()
 		s.st.Head[hk] = newest
 		s.dirty = true
-		s.mu.Unlock()
+	}
+	s.polls[hk] = usenetPoll{At: time.Now(), Fresh: total, Error: pollErr}
+	s.mu.Unlock()
+	if s.cfg.ShowTitles && len(touched) > 0 {
+		// Nouveautés : présentées d'office (et gardées), comme la veille d'Ether ouvre un titre
+		// récent dès qu'une release correspond. Le rattrapage et les recherches n'en font rien.
+		keys := make([]gateKey, 0, len(touched))
+		for k := range touched {
+			keys = append(keys, k)
+		}
+		if n := gate.unlockQuiet(keys, "nouveauté Usenet"); n > 0 {
+			log.Printf("usenet : %s %s : %d nouveautés présentées", ix.Name, kindName(series), n)
+		}
 	}
 	if total > 0 {
 		log.Printf("usenet : %s %s : %d nouvelles releases, %d titres", ix.Name, kindName(series), total, len(touched))
@@ -876,9 +921,12 @@ func (s *usenetSvc) searchLoop() {
 	}
 }
 
-func (s *usenetSvc) searchTitle(k gateKey) {
-	if s.recent("titre|"+k.String(), 24*time.Hour) {
-		return
+func (s *usenetSvc) searchTitle(k gateKey) { s.searchTitleWithin(k, 24*time.Hour) }
+
+// searchTitleWithin cherche le titre chez les indexeurs, sauf s'il l'a été depuis moins de within.
+func (s *usenetSvc) searchTitleWithin(k gateKey, within time.Duration) int {
+	if s.recent("titre|"+k.String(), within) {
+		return 0
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -919,10 +967,12 @@ func (s *usenetSvc) searchTitle(k gateKey) {
 		n, _ := s.add(ix, kept, k.series)
 		total += n
 	}
+	s.note(&s.searches, usenetEvent{At: time.Now(), What: k.String(), Result: fmt.Sprintf("%d nouvelles releases", total), OK: total > 0})
 	if total > 0 {
 		log.Printf("usenet : recherche %s : %d releases", k, total)
 		notify(map[gateKey]bool{k: true})
 	}
+	return total
 }
 
 // imdbOf : identifiant IMDb d'un titre (références connues, sinon base StreamFusion).
@@ -997,6 +1047,7 @@ func (s *usenetSvc) searchFree(q string) {
 		touched[k] = true
 	}
 	notify(touched)
+	s.note(&s.searches, usenetEvent{At: time.Now(), What: "« " + q + " »", Result: fmt.Sprintf("%d titres, %d débloqués", len(order), unlocked), OK: len(order) > 0})
 	if len(order) > 0 {
 		log.Printf("usenet : recherche %q : %d titres, %d débloqués", q, len(order), unlocked)
 	}
@@ -1067,11 +1118,16 @@ func (s *usenetSvc) resolve(ctx context.Context, v *version) (string, error) {
 	}
 	if !s.grabAllowed(ix) {
 		log.Printf("usenet : %s : plafond de NZB atteint, autre version", v.id)
+		s.note(&s.events, usenetEvent{At: time.Now(), What: r.Name, Indexer: r.Indexer, Result: "plafond de NZB atteint"})
 		return "", errNotCached
 	}
 	t0 := time.Now()
+	fail := func(err error) {
+		s.note(&s.events, usenetEvent{At: time.Now(), What: r.Name, Indexer: r.Indexer, Result: err.Error(), Ms: time.Since(t0).Milliseconds()})
+	}
 	nzb, err := s.fetchNZB(ctx, r)
 	if err != nil {
+		fail(err)
 		var perm permanentErr
 		if errors.As(err, &perm) {
 			s.markDead(key, err.Error())
@@ -1081,6 +1137,7 @@ func (s *usenetSvc) resolve(ctx context.Context, v *version) (string, error) {
 	}
 	job, err = s.importNZB(ctx, r, nzb)
 	if err != nil {
+		fail(err)
 		var perm permanentErr
 		if errors.As(err, &perm) {
 			log.Printf("usenet : %s : %v", v.id, err)
@@ -1100,6 +1157,7 @@ func (s *usenetSvc) resolve(ctx context.Context, v *version) (string, error) {
 		return "", errNotCached
 	}
 	log.Printf("usenet : %s (%s) prêt dans InfiniDysk en %s", v.id, r.Indexer, time.Since(t0).Round(100*time.Millisecond))
+	s.note(&s.events, usenetEvent{At: time.Now(), What: r.Name, Indexer: r.Indexer, Result: "prêt dans InfiniDysk", OK: true, Ms: time.Since(t0).Milliseconds()})
 	return u, nil
 }
 
@@ -1172,7 +1230,11 @@ func (s *usenetSvc) sabURL(params url.Values) string {
 
 // importNZB confie le NZB à InfiniDysk et attend que la tâche soit terminée (fichiers présentés).
 func (s *usenetSvc) importNZB(ctx context.Context, r *usenetRef, nzb []byte) (*usenetJob, error) {
-	name := strings.TrimSpace(jobNameRe.ReplaceAllString(strings.TrimSuffix(r.Name, pathExt(r.Name)), "."))
+	base := r.Name
+	if videoExt[strings.ToLower(pathExt(base))] {
+		base = strings.TrimSuffix(base, pathExt(base))
+	}
+	name := strings.TrimSpace(jobNameRe.ReplaceAllString(base, "."))
 	if name == "" {
 		name = "sffs-" + r.key()
 	}
@@ -1330,4 +1392,75 @@ func (s *usenetSvc) fileURL(job *usenetJob, v *version) (string, bool) {
 	u.User = url.UserPassword(s.cfg.InfiniDysk.DavUser, s.cfg.InfiniDysk.DavPassword)
 	u.Path = "/" + path.Join("content", s.cfg.InfiniDysk.Category, job.Dir, f)
 	return u.String(), true
+}
+
+// ---------------------------------------------------------------- interface web
+
+type usenetIndexerView struct {
+	Name      string     `json:"name"`
+	Refs      int        `json:"refs"`
+	Requests  int        `json:"requests"`
+	ReqLimit  int        `json:"requests_limit"`
+	Grabs     int        `json:"grabs"`
+	GrabLimit int        `json:"grabs_limit"`
+	Movies    usenetPoll `json:"movies"`
+	Shows     usenetPoll `json:"shows"`
+	Backfill  string     `json:"backfill"`
+}
+
+type usenetView struct {
+	Enabled     bool                `json:"enabled"`
+	Refs        int                 `json:"refs"`
+	Movies      int                 `json:"movies"`
+	Shows       int                 `json:"shows"`
+	Jobs        int                 `json:"jobs"`
+	Dead        int                 `json:"dead"`
+	ShowTitles  bool                `json:"show_titles"`
+	PollMinutes int                 `json:"poll_minutes"`
+	Searches    int                 `json:"searches_today"`
+	SearchLimit int                 `json:"searches_limit"`
+	Indexers    []usenetIndexerView `json:"indexers"`
+	Events      []usenetEvent       `json:"events"`
+	Recent      []usenetEvent       `json:"recent_searches"`
+}
+
+func (s *usenetSvc) view() usenetView {
+	if s == nil {
+		return usenetView{}
+	}
+	day := time.Now().UTC().Format("2006-01-02") + "|"
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := usenetView{Enabled: true, Refs: len(s.refs), Jobs: len(s.st.Jobs), Dead: len(s.st.Dead), ShowTitles: s.cfg.ShowTitles,
+		PollMinutes: s.cfg.PollMinutes, Searches: s.st.Budget[day+"tous|recherche"], SearchLimit: s.cfg.SearchDaily,
+		Events: append([]usenetEvent(nil), s.events...), Recent: append([]usenetEvent(nil), s.searches...)}
+	perIx := map[string]int{}
+	for k, rs := range s.byKey {
+		if k.series {
+			v.Shows++
+		} else {
+			v.Movies++
+		}
+		for _, r := range rs {
+			perIx[r.Indexer]++
+		}
+	}
+	for _, ix := range s.cfg.Indexers {
+		iv := usenetIndexerView{Name: ix.Name, Refs: perIx[ix.Name], Requests: s.st.Budget[day+ix.Name+"|req"], ReqLimit: ix.DailyRequests,
+			Grabs: s.st.Budget[day+ix.Name+"|nzb"], GrabLimit: ix.DailyGrabs,
+			Movies: s.polls[ix.Name+"|films"], Shows: s.polls[ix.Name+"|séries"]}
+		var parts []string
+		for _, kind := range []string{"films", "séries"} {
+			switch c := s.st.Cursor[ix.Name+"|"+kind]; {
+			case ix.BackfillPages == 0:
+			case c < 0:
+				parts = append(parts, kind+" terminé")
+			default:
+				parts = append(parts, fmt.Sprintf("%s : %d releases lues", kind, c))
+			}
+		}
+		iv.Backfill = strings.Join(parts, " · ")
+		v.Indexers = append(v.Indexers, iv)
+	}
+	return v
 }

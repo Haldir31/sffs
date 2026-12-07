@@ -385,6 +385,51 @@ function renderStatus(s) {
   $("foot").textContent = `sffs ${s.version} · ${rt.go_version || ""} · actualisé à ${timeFmt.format(now)}`;
 }
 
+// ---------------------------------------------------------------- Usenet et demandes
+
+function pollCell(p, now) {
+  if (!p || !p.at) return `<span class="muted">pas encore</span>`;
+  const r = p.error ? badge("erreur", "bad") + ` <span class="small">${esc(p.error)}</span>` : (p.fresh ? `+${num(p.fresh)}` : "à jour");
+  return `${esc(since(p.at, now))} · ${r}`;
+}
+
+function renderUsenet(d, now) {
+  const u = d.usenet;
+  $("usenet-card").hidden = !u.enabled;
+  if (u.enabled) {
+    $("usenet-summary").textContent = `veille toutes les ${u.poll_minutes} min`;
+    kv($("usenet"), [
+      ["Références", `${num(u.refs)} <span class="muted">· ${num(u.movies)} films, ${num(u.shows)} séries</span>`],
+      ["Releases confiées à InfiniDysk", num(u.jobs)],
+      ["Releases mortes", u.dead ? badge(num(u.dead), "warn") : "0"],
+      ["Recherches texte du jour", `${num(u.searches_today)} / ${num(u.searches_limit)}`],
+      ["Nouveautés présentées d'office", u.show_titles ? badge("oui", "ok") : "non (débloquées à la demande)"],
+    ]);
+    $("usenet-indexers").innerHTML = (u.indexers || []).map((ix) => `<tr><td>${esc(ix.name)}</td>
+      <td class="num">${num(ix.refs)}</td><td class="num">${num(ix.requests)} / ${num(ix.requests_limit)}</td>
+      <td class="num">${num(ix.grabs)} / ${num(ix.grabs_limit)}</td>
+      <td>${pollCell(ix.movies, now)}</td><td>${pollCell(ix.shows, now)}</td><td class="small">${esc(ix.backfill || "–")}</td></tr>`).join("");
+    const ev = [...(u.events || [])].reverse();
+    $("usenet-events").innerHTML = ev.length ? ev.map((e) => `<tr><td class="when">${esc(when(e.at))}</td>
+      <td class="file">${esc(e.what)}</td><td>${esc(e.indexer || "")}</td>
+      <td>${badge(e.ok ? "prêt" : "échec", e.ok ? "ok" : "bad")} ${e.ok ? "" : esc(e.result)}</td><td class="num">${ms(e.ms)}</td></tr>`).join("")
+      : `<tr><td colspan="5" class="empty">Aucun NZB récupéré depuis le démarrage</td></tr>`;
+    const se = [...(u.recent_searches || [])].reverse();
+    $("usenet-searches").innerHTML = se.length ? se.map((e) => `<tr><td class="when">${esc(when(e.at))}</td>
+      <td>${esc(e.what)}</td><td>${esc(e.result)}</td></tr>`).join("")
+      : `<tr><td colspan="3" class="empty">Aucune recherche depuis le démarrage</td></tr>`;
+  }
+  const rq = d.requests || [];
+  $("requests").innerHTML = rq.length ? rq.slice(0, 50).map((r) => `<tr><td class="when">${esc(when(r.at))}</td>
+    <td>${esc(r.title || (r.kind === "series" ? "série " : "film ") + r.tmdb)}${r.year ? ` <span class="muted">(${r.year})</span>` : ""}
+      <span class="muted small">· ${r.kind === "series" ? "série" : "film"} ${r.tmdb}</span></td>
+    <td>${esc(r.requester || "")}</td>
+    <td>${r.status === "completed" ? badge("disponible", "ok") : badge("en recherche", "warn")}</td>
+    <td class="num">${num(r.versions)}</td><td class="num">${num(r.searches || 0)}</td>
+    <td>${r.last_search ? esc(since(r.last_search, now)) : "–"}</td></tr>`).join("")
+    : `<tr><td colspan="7" class="empty">Aucune demande</td></tr>`;
+}
+
 // Barres des fichiers ajoutés (haut) et retirés (bas) par passage de surveillance.
 function drawChart(passes) {
   const el = $("watch-chart");
@@ -466,12 +511,13 @@ async function loadConfig() {
 async function refresh() {
   clearTimeout(timer);
   try {
-    const [s, p] = await Promise.all([api("/api/status"), api("/api/plays?limit=2000")]);
+    const [s, p, un] = await Promise.all([api("/api/status"), api("/api/plays?limit=2000"), api("/api/usenet").catch(() => null)]);
     plays = p;
     serverNow = new Date(s.now).getTime();
     trackRates();
     $("stale").hidden = true;
     renderStatus(s);
+    if (un) renderUsenet(un, new Date(s.now));
     if (tab === "plays") renderPlays();
     if (tab === "changes") await loadChanges();
   } catch (e) {

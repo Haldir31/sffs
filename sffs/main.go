@@ -426,7 +426,7 @@ func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 			name += fmt.Sprintf(" (%d)", year)
 		}
 		m.dirName = fmt.Sprintf("%s {tmdb-%d}", name, tmdb)
-		if !gate.allow(false, tmdb, len(alko[tmdb]) > 0 || (usenet.showTitles() && len(nzbs[tmdb]) > 0), m.dirName) {
+		if !gate.allow(false, tmdb, len(alko[tmdb]) > 0, m.dirName) {
 			continue // catalogue Alkodiques : masqué tant qu'il n'est pas débloqué (gate.go)
 		}
 		if best := majority(imdbs[tmdb]); best != "" {
@@ -1597,6 +1597,7 @@ func main() {
 	}
 	configureCommunity()
 	configureUsenet(cfg, dataDir)
+	configureRequests(envOr("SFFS_REQUESTS_FILE", filepath.Join(dataDir, "requests.json")))
 
 	wc := loadWatchConfig()
 	stats.watchEvery = wc.every
@@ -1636,6 +1637,7 @@ func main() {
 	}
 	st.files = newStreamFiles(loadStreamTuning(), st.data)
 	root := &rootNode{st: st, movies: movies, shows: shows}
+	catalogRoot = root
 	silo := newSiloNotifier(wc)
 	st.silo = silo
 	if cfg.reload > 0 {

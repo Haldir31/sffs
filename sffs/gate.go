@@ -200,6 +200,31 @@ func (g *titleGate) unlock(k gateKey, reason string) bool {
 	return true
 }
 
+// unlockQuiet débloque des titres sans recherche ni rechargement immédiat (l'appelant les fait
+// recharger) ; renvoie le nombre de titres nouvellement débloqués.
+func (g *titleGate) unlockQuiet(keys []gateKey, reason string) int {
+	g.mu.Lock()
+	if !g.enabled {
+		g.mu.Unlock()
+		return 0
+	}
+	n := 0
+	now := time.Now().UTC()
+	for _, k := range keys {
+		if _, ok := g.unlocked[k]; ok {
+			continue
+		}
+		g.unlocked[k] = unlockEntry{At: now, Reason: reason}
+		delete(g.hidden, k)
+		n++
+	}
+	g.mu.Unlock()
+	if n > 0 {
+		g.save()
+	}
+	return n
+}
+
 type gateHit struct {
 	Kind string `json:"kind"` // film | série
 	TMDB int64  `json:"tmdb"`
@@ -344,6 +369,8 @@ func startUnlockSocket(path string) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/unlock", u.unlockTitle)
 	mux.HandleFunc("POST /api/unlock/search", u.unlockSearch)
+	mux.HandleFunc("POST /api/request", u.requestTitle) // plugin de demandes de Silo (requests.go)
+	mux.HandleFunc("GET /api/request/status", u.requestStatus)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.Serve(ln); err != nil {

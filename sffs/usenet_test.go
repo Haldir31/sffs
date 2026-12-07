@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/xml"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -143,6 +144,10 @@ func TestUsenetVersion(t *testing.T) {
 	usenet.st.Jobs[key] = &usenetJob{Files: map[string]int64{"f.mkv": 900}}
 	if v := usenetVersion(cfg, r, 0, 0, 950); v == nil || !v.sizeExact || v.size != 900 {
 		t.Fatalf("taille apprise non reprise : %+v", v)
+	}
+	r2 := &usenetRef{Indexer: "TM", GUID: "x", Name: "Whalefall.2026.MULTi.1080p.WEB.H.264-GRP", Size: 1000, TMDB: 1, Langs: "French"}
+	if v := usenetVersion(cfg, r2, 0, 0, 950); v == nil || !strings.HasPrefix(v.name, "Whalefall.2026.MULTi.1080p.WEB.H.264-GRP [nzb") {
+		t.Fatalf("nom : %+v", v)
 	}
 	usenet.st.Dead[key] = usenetDead{Reason: "test"}
 	if v := usenetVersion(cfg, r, 0, 0, 950); v != nil {

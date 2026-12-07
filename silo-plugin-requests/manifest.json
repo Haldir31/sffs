@@ -1,0 +1,51 @@
+{
+  "plugin_id": "silo.requests.sffs",
+  "version": "0.1.0",
+  "checksum": "__CHECKSUM__",
+  "silo_api_version": "v1",
+  "presentation": {
+    "display_name": "sffs (StreamFusion + Usenet)",
+    "summary": "Demandes de films et de séries servies par sffs : StreamFusion et indexeurs Usenet, sans Radarr ni Sonarr.",
+    "description_markdown": "Un titre demandé est débloqué dans le catalogue de sffs (mode Alkodiques) et cherché chez les indexeurs Usenet de sffs. Il devient disponible dès qu'il a une version (torrent StreamFusion ou release Usenet) ; sinon sffs le cherche de nouveau toutes les 6 heures. Rien n'est téléchargé avant une lecture.",
+    "setup_markdown": "Ajouter un serveur de demandes avec ce plugin. Laisser l'adresse vide pour la socket de sffs (chemin réglable ci-dessous, vu depuis le conteneur Silo), ou donner l'adresse HTTP de l'interface web de sffs avec son mot de passe comme clé.",
+    "license_spdx": "AGPL-3.0-only"
+  },
+  "supported_platforms": [
+    {"os": "linux", "arch": "amd64"},
+    {"os": "linux", "arch": "arm64"}
+  ],
+  "capabilities": [
+    {
+      "type": "request_router.v1",
+      "id": "sffs",
+      "display_name": "sffs",
+      "description": "Débloque et cherche les titres demandés dans sffs (StreamFusion, Usenet).",
+      "request_router": {
+        "supports_seasons": false,
+        "reports_download_progress": false,
+        "api_key_optional": true,
+        "base_url_optional": true
+      },
+      "config_schema": [
+        {
+          "key": "connection",
+          "title": "sffs",
+          "json_schema": "{\"type\":\"object\",\"properties\":{\"socket_path\":{\"type\":\"string\"}}}",
+          "admin_form": {
+            "submit_label": "Enregistrer",
+            "fields": [
+              {
+                "key": "socket_path",
+                "label": "Socket de sffs",
+                "description": "Utilisée quand l'adresse est vide (SFFS_API_SOCKET, chemin vu depuis le conteneur Silo).",
+                "control": "ADMIN_FORM_CONTROL_TEXT",
+                "default_value": "/home/haldir/silo/run/sffs-api.sock"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "global_config_schema": []
+}

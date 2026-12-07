@@ -71,6 +71,43 @@
           <h2>Scans demandés à Silo</h2>
           <dl class="kv" id="silo"></dl>
         </article>
+        <article class="card wide" id="usenet-card" hidden>
+          <div class="card-head">
+            <h2>Usenet</h2>
+            <span class="muted" id="usenet-summary"></span>
+          </div>
+          <dl class="kv" id="usenet"></dl>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Indexeur</th><th class="num">Références</th><th class="num">Requêtes du jour</th><th class="num">NZB du jour</th><th>Veille films</th><th>Veille séries</th><th>Rattrapage</th></tr></thead>
+              <tbody id="usenet-indexers"></tbody>
+            </table>
+          </div>
+          <h3 class="small">NZB récupérés à la lecture</h3>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Heure</th><th>Release</th><th>Indexeur</th><th>Résultat</th><th class="num">Durée</th></tr></thead>
+              <tbody id="usenet-events"></tbody>
+            </table>
+          </div>
+          <h3 class="small">Recherches</h3>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Heure</th><th>Titre ou texte</th><th>Résultat</th></tr></thead>
+              <tbody id="usenet-searches"></tbody>
+            </table>
+          </div>
+        </article>
+        <article class="card wide">
+          <h2>Demandes de Silo</h2>
+          <p class="muted small">Titres demandés dans Silo : débloqués, cherchés chez les indexeurs Usenet, puis cherchés de nouveau toutes les 6 h tant qu'ils n'ont pas de version.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Demandé</th><th>Titre</th><th>Par</th><th>État</th><th class="num">Fichiers</th><th class="num">Recherches</th><th>Dernière recherche</th></tr></thead>
+              <tbody id="requests"></tbody>
+            </table>
+          </div>
+        </article>
         <article class="card">
           <h2>Ressources de sffs</h2>
           <dl class="kv" id="runtime"></dl>

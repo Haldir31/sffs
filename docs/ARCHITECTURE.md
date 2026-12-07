@@ -53,7 +53,7 @@
    quotidiens par indexeur (requêtes, NZB), plafond de NZB sur 10 minutes ; une release dont le NZB ou
    l'import échoue est retenue comme morte (`user.sf.cached` = 0, Silo passe à une autre version).
    Réglages et secrets dans `SFFS_USENET_CONFIG` (0600), base dans `SFFS_USENET_STATE` (0600, les liens
-   des NZB portent un jeton). Exemple : `docs/usenet.example.json`.
+   des NZB portent un jeton). Exemple : `docs/usenet.example.json`. `show_usenet_titles` : nouveautés présentées d'office (voir « Demandes de Silo »).
 7. **Mises à jour.** Chaque minute (`SFFS_WATCH`), sffs cherche les sources ajoutées ou modifiées dans
    StreamFusion, recharge seulement les titres concernés et met à jour l'arborescence **sans démonter**. Il
    repère les lignes par leur numéro de transaction Postgres (`xmin`), pas par `updated_at` : les torrents
@@ -170,3 +170,14 @@ Le service de lecture est fixé sur AllDebrid (`"service":"AD"` dans `playbackUR
 Les patchs ne changent rien hors de `SILO_SF_ROOT` : les autres bibliothèques se comportent comme dans Silo officiel. Exception : 0009, correctif de performance qui s'applique à toutes les bibliothèques de séries.
 
 Silo trouve les fichiers sffs sous `SILO_SF_ROOT` : `/mnt/sffs` avec SSDV2 (mêmes chemins que l'hôte), `/mnt/sf` avec Compose et Podman.
+
+## Demandes de Silo (`requests.go`, `silo-plugin-requests/`)
+
+Le plugin `silo.requests.sffs` transmet chaque demande à sffs par sa socket (`POST /api/request`) :
+le titre est débloqué, cherché chez les indexeurs Usenet et suivi (`SFFS_REQUESTS_FILE`). Il est
+« disponible » dès que le catalogue lui présente des versions ; sinon sffs le cherche de nouveau
+toutes les 6 heures (20 titres au plus par passage). Avec `show_usenet_titles`, les nouveautés vues
+par la veille Usenet sont présentées d'office (débloquées pour de bon), comme la veille d'Ether ouvre
+un titre récent dès qu'une release correspond ; le rattrapage et les recherches ne débloquent rien.
+L'interface web montre les compteurs Usenet (références, budgets du jour, veille, NZB récupérés,
+recherches) et la liste des demandes.
