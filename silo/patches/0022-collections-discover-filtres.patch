@@ -1,0 +1,162 @@
+From b2c30f3f102d0b0ae8fe6f004f7f40d4f1aa42ac Mon Sep 17 00:00:00 2001
+From: haldir <haldir@localhost>
+Date: Tue, 8 Dec 2026 22:36:58 +0000
+Subject: [PATCH] =?UTF-8?q?sffs=20:=20collections=20TMDB=20Discover=20filt?=
+ =?UTF-8?q?r=C3=A9es=20par=20studio,=20cha=C3=AEne,=20mot-cl=C3=A9,=20pays?=
+ =?UTF-8?q?=20et=20plateforme?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Le client TMDB les connaissait mais la configuration des collections ne les
+transmettait pas : studios, chaînes, mots-clés, pays d'origine, plateformes
+(région FR par défaut), plus include_video pour les captations de concerts
+et de spectacles. Sert à reprendre les bibliothèques à thème d'Ether.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
+---
+ internal/api/router.go                        |  8 ++++++
+ .../catalog/library_collection_service.go     | 28 +++++++++++++++++++
+ internal/metadata/tmdb/client.go              |  3 ++
+ internal/metadata/tmdb/discover_sffs_test.go  | 26 +++++++++++++++++
+ internal/metadata/tmdb/types.go               |  4 ++-
+ 5 files changed, 68 insertions(+), 1 deletion(-)
+ create mode 100644 internal/metadata/tmdb/discover_sffs_test.go
+
+diff --git a/internal/api/router.go b/internal/api/router.go
+index d07270bd0..44b998472 100644
+--- a/internal/api/router.go
++++ b/internal/api/router.go
+@@ -3956,6 +3956,14 @@ func (a *tmdbDiscoverAdapter) Discover(ctx context.Context, mediaType string, pa
+ 		WithRuntimeLte:   params.WithRuntimeLte,
+ 		OriginalLanguage: params.OriginalLanguage,
+ 		Limit:            limit,
++
++		WithCompanies:      params.WithCompanies,
++		WithNetworks:       params.WithNetworks,
++		WithKeywords:       params.WithKeywords,
++		WithOriginCountry:  params.WithOriginCountry,
++		WithWatchProviders: params.WithWatchProviders,
++		WatchRegion:        params.WatchRegion,
++		IncludeVideo:       params.IncludeVideo,
+ 	})
+ 	if err != nil {
+ 		return nil, err
+diff --git a/internal/catalog/library_collection_service.go b/internal/catalog/library_collection_service.go
+index 3d193b698..cdbaeab6b 100644
+--- a/internal/catalog/library_collection_service.go
++++ b/internal/catalog/library_collection_service.go
+@@ -62,6 +62,14 @@ type TMDBDiscoverParams struct {
+ 	WithRuntimeGte   int
+ 	WithRuntimeLte   int
+ 	OriginalLanguage string
++	// sffs : voir libraryCollectionDiscoverConfig.
++	WithCompanies      []int
++	WithNetworks       []int
++	WithKeywords       []int
++	WithOriginCountry  []string
++	WithWatchProviders []int
++	WatchRegion        string
++	IncludeVideo       bool
+ }
+ 
+ // TMDBDiscoverFetcher abstracts TMDB's `/discover/{movie,tv}` endpoint so the
+@@ -225,6 +233,15 @@ type libraryCollectionDiscoverConfig struct {
+ 	WithRuntimeGte   int      `json:"with_runtime_gte,omitempty"`
+ 	WithRuntimeLte   int      `json:"with_runtime_lte,omitempty"`
+ 	OriginalLanguage string   `json:"original_language,omitempty"`
++	// sffs : filtres de TMDB que l'interface ne propose pas (collections
++	// créées par l'API) ; plusieurs valeurs = l'une d'elles.
++	WithCompanies      []int    `json:"with_companies,omitempty"`
++	WithNetworks       []int    `json:"with_networks,omitempty"`
++	WithKeywords       []int    `json:"with_keywords,omitempty"`
++	WithOriginCountry  []string `json:"with_origin_country,omitempty"`
++	WithWatchProviders []int    `json:"with_watch_providers,omitempty"`
++	WatchRegion        string   `json:"watch_region,omitempty"`
++	IncludeVideo       bool     `json:"include_video,omitempty"`
+ }
+ 
+ func (s *LibraryCollectionService) SyncCollection(ctx context.Context, collectionID string) (*models.LibraryCollectionSyncRun, error) {
+@@ -605,6 +622,17 @@ func (s *LibraryCollectionService) syncTMDBDiscoverCollection(ctx context.Contex
+ 		WithRuntimeGte:   cfg.Discover.WithRuntimeGte,
+ 		WithRuntimeLte:   cfg.Discover.WithRuntimeLte,
+ 		OriginalLanguage: cfg.Discover.OriginalLanguage,
++
++		WithCompanies:      cfg.Discover.WithCompanies,
++		WithNetworks:       cfg.Discover.WithNetworks,
++		WithKeywords:       cfg.Discover.WithKeywords,
++		WithOriginCountry:  cfg.Discover.WithOriginCountry,
++		WithWatchProviders: cfg.Discover.WithWatchProviders,
++		WatchRegion:        cfg.Discover.WatchRegion,
++		IncludeVideo:       cfg.Discover.IncludeVideo,
++	}
++	if len(params.WithWatchProviders) > 0 && strings.TrimSpace(params.WatchRegion) == "" {
++		params.WatchRegion = "FR"
+ 	}
+ 
+ 	fetchLimit := collectionutil.SourceFetchLimit(cfg.Limit)
+diff --git a/internal/metadata/tmdb/client.go b/internal/metadata/tmdb/client.go
+index b49ccd7bf..ea2012289 100644
+--- a/internal/metadata/tmdb/client.go
++++ b/internal/metadata/tmdb/client.go
+@@ -771,6 +771,9 @@ func buildDiscoverQuery(mediaType string, params DiscoverParams) string {
+ 		values.Set("with_watch_providers", providers)
+ 		values.Set("watch_region", params.WatchRegion)
+ 	}
++	if params.IncludeVideo && mediaType == "movie" {
++		values.Set("include_video", "true")
++	}
+ 	if params.VoteCountGte > 0 {
+ 		values.Set("vote_count.gte", strconv.Itoa(params.VoteCountGte))
+ 	}
+diff --git a/internal/metadata/tmdb/discover_sffs_test.go b/internal/metadata/tmdb/discover_sffs_test.go
+new file mode 100644
+index 000000000..dc569e0e8
+--- /dev/null
++++ b/internal/metadata/tmdb/discover_sffs_test.go
+@@ -0,0 +1,26 @@
++package tmdb
++
++import (
++	"net/url"
++	"testing"
++)
++
++func TestDiscoverQuerySffsFilters(t *testing.T) {
++	q, err := url.ParseQuery(buildDiscoverQuery("movie", DiscoverParams{
++		SortBy: "popularity.desc", WithGenres: []int{10402}, WithKeywords: []int{156205, 304615},
++		WithWatchProviders: []int{8}, WatchRegion: "FR", WithCompanies: []int{3}, IncludeVideo: true,
++	}))
++	if err != nil {
++		t.Fatal(err)
++	}
++	for k, v := range map[string]string{"with_keywords": "156205|304615", "with_watch_providers": "8", "watch_region": "FR",
++		"with_companies": "3", "include_video": "true", "with_genres": "10402"} {
++		if q.Get(k) != v {
++			t.Errorf("%s = %q, want %q", k, q.Get(k), v)
++		}
++	}
++	tv, _ := url.ParseQuery(buildDiscoverQuery("tv", DiscoverParams{SortBy: "popularity.desc", WithNetworks: []int{49}, IncludeVideo: true}))
++	if tv.Get("with_networks") != "49" || tv.Has("include_video") {
++		t.Errorf("tv query = %v", tv)
++	}
++}
+diff --git a/internal/metadata/tmdb/types.go b/internal/metadata/tmdb/types.go
+index 1d45960ff..a5e485362 100644
+--- a/internal/metadata/tmdb/types.go
++++ b/internal/metadata/tmdb/types.go
+@@ -90,7 +90,9 @@ type DiscoverParams struct {
+ 	WithOriginCountry  []string
+ 	WithWatchProviders []int
+ 	WatchRegion        string
+-	Limit              int
++	// IncludeVideo keeps TMDB's "video" entries (filmed concerts, shows).
++	IncludeVideo bool
++	Limit        int
+ }
+ 
+ // ExternalIDs holds cross-references used for matching collection entries.
+-- 
+2.56.1
+
