@@ -1,0 +1,193 @@
+From 5c40a6e2025d4d633d009c5c1fdcfb88eb38695e Mon Sep 17 00:00:00 2001
+From: haldir <haldir@localhost>
+Date: Tue, 8 Dec 2026 07:47:51 +0000
+Subject: [PATCH] sffs : liste des pistes dans le lecteur des bandes originales
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Un bouton « Liste des pistes » de la barre du lecteur ouvre, au-dessus
+d'elle, la liste des pistes de l'album en cours : pochette, titre, nombre
+de pistes, puis chaque piste avec son numéro, son artiste quand il diffère
+de celui de l'album, la flamme des plus écoutées sur Deezer et sa durée.
+La piste en cours est surlignée et amenée à l'écran ; un clic lance une
+piste (ou met en pause celle qui joue). Échap ou la croix ferme la liste.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
+---
+ .../components/SoundtrackSection.tsx          |   1 +
+ web/src/soundtrack/SoundtrackPlayer.tsx       | 115 +++++++++++++++++-
+ 2 files changed, 114 insertions(+), 2 deletions(-)
+
+diff --git a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+index d60fd0507..6395003b6 100644
+--- a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
++++ b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+@@ -124,6 +124,7 @@ export default function SoundtrackSection({ title, originalTitle, year, season,
+           duration: t.duration,
+           preview: t.preview,
+           deezerId: t.deezer_id,
++          rank: t.rank,
+         })),
+       }
+     : null;
+diff --git a/web/src/soundtrack/SoundtrackPlayer.tsx b/web/src/soundtrack/SoundtrackPlayer.tsx
+index bcb5c9c93..6382d8e70 100644
+--- a/web/src/soundtrack/SoundtrackPlayer.tsx
++++ b/web/src/soundtrack/SoundtrackPlayer.tsx
+@@ -1,5 +1,5 @@
+ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+-import { ExternalLink, Pause, Play, SkipBack, SkipForward, X } from "lucide-react";
++import { ExternalLink, Flame, ListMusic, Pause, Play, SkipBack, SkipForward, X } from "lucide-react";
+ import { getAccessToken } from "@/api/client";
+ import { useRootHeightProperty } from "@/hooks/useRootHeightProperty";
+ import { THEME_MUSIC_INTERRUPT_EVENT } from "@/lib/themeMusic";
+@@ -19,6 +19,8 @@ export interface SoundtrackQueueTrack {
+   duration: number;
+   preview?: string;
+   deezerId?: number;
++  /** Popularité Deezer (rank) de la piste. */
++  rank?: number;
+ }
+ 
+ export interface SoundtrackQueueAlbum {
+@@ -237,7 +239,17 @@ export function SoundtrackPlayerProvider({ children }: { children: ReactNode })
+ }
+ 
+ function SoundtrackBar({ audio }: { audio: HTMLAudioElement }) {
+-  const { album, index, playing, preview, togglePlay, next, previous, close } = useSoundtrackPlayer();
++  const { album, index, playing, preview, play, togglePlay, next, previous, close } = useSoundtrackPlayer();
++  const [listOpen, setListOpen] = useState(false);
++  // Échap ferme la liste des pistes.
++  useEffect(() => {
++    if (!listOpen) return;
++    const onKey = (e: KeyboardEvent) => {
++      if (e.key === "Escape") setListOpen(false);
++    };
++    document.addEventListener("keydown", onKey);
++    return () => document.removeEventListener("keydown", onKey);
++  }, [listOpen]);
+   const barRef = useRootHeightProperty(SOUNDTRACK_BAR_HEIGHT_PROPERTY, { includeBottomInset: true });
+   const [time, setTime] = useState({ current: 0, duration: 0, buffered: null as TimeRanges | null });
+   const [volume, setVolume] = useState(audio.volume);
+@@ -277,6 +289,15 @@ function SoundtrackBar({ audio }: { audio: HTMLAudioElement }) {
+         bottom: "max(var(--watch-bar-height, 0px), var(--audiobook-bar-height, 0px))",
+       }}
+     >
++      {listOpen && (
++        <TrackList
++          album={album}
++          index={index}
++          playing={playing}
++          onPick={(i) => (i === index ? togglePlay() : play(album, i))}
++          onClose={() => setListOpen(false)}
++        />
++      )}
+       <SeekBar
+         currentTime={time.current}
+         duration={duration}
+@@ -322,6 +343,16 @@ function SoundtrackBar({ audio }: { audio: HTMLAudioElement }) {
+         </div>
+ 
+         <div className="flex min-w-0 flex-1 basis-0 items-center justify-end gap-2">
++          <button
++            type="button"
++            onClick={() => setListOpen(!listOpen)}
++            className={`hover:bg-muted rounded-full p-1.5 ${listOpen ? "text-foreground bg-muted" : "text-muted-foreground hover:text-foreground"}`}
++            title="Liste des pistes"
++            aria-label="Liste des pistes"
++            aria-expanded={listOpen}
++          >
++            <ListMusic className="h-4 w-4" />
++          </button>
+           <span className="hidden sm:contents">
+             <VolumeControl
+               tone="surface"
+@@ -364,3 +395,83 @@ function SoundtrackBar({ audio }: { audio: HTMLAudioElement }) {
+     </div>
+   );
+ }
++
++// Liste des pistes de l'album en cours, ouverte au-dessus de la barre.
++function TrackList({
++  album,
++  index,
++  playing,
++  onPick,
++  onClose,
++}: {
++  album: SoundtrackQueueAlbum;
++  index: number;
++  playing: boolean;
++  onPick: (i: number) => void;
++  onClose: () => void;
++}) {
++  const current = useRef<HTMLLIElement | null>(null);
++  useEffect(() => {
++    current.current?.scrollIntoView({ block: "nearest" });
++  }, []);
++  const ranks = album.tracks.map((t) => t.rank ?? 0).filter((r) => r > 0);
++  const top = new Set(
++    [...ranks].sort((a, b) => b - a).slice(0, album.tracks.length > 5 ? 3 : album.tracks.length > 2 ? 2 : 0),
++  );
++  return (
++    <div className="bg-background absolute end-2 bottom-full mb-2 flex max-h-[60vh] w-[min(26rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-xl border shadow-2xl sm:end-6">
++      <div className="flex items-center gap-3 border-b p-3">
++        {album.cover && <img src={album.cover} alt="" className="h-12 w-12 shrink-0 rounded object-cover" />}
++        <div className="min-w-0 flex-1">
++          <div className="truncate text-sm font-semibold" title={album.title}>
++            {album.title}
++          </div>
++          <div className="text-muted-foreground truncate text-xs">
++            {album.artist} · {album.tracks.length} pistes
++          </div>
++        </div>
++        <button
++          type="button"
++          onClick={onClose}
++          className="text-muted-foreground hover:text-foreground hover:bg-muted rounded-full p-1.5"
++          title="Fermer la liste"
++          aria-label="Fermer la liste"
++        >
++          <X className="h-4 w-4" />
++        </button>
++      </div>
++      <ol className="overflow-y-auto py-1">
++        {album.tracks.map((t, i) => {
++          const isCurrent = i === index;
++          const canPlay = playable(album, t);
++          return (
++            <li key={`${i}-${t.title}`} ref={isCurrent ? current : undefined}>
++              <button
++                type="button"
++                disabled={!canPlay}
++                onClick={() => onPick(i)}
++                className={`hover:bg-muted flex w-full items-center gap-3 px-3 py-1.5 text-start text-sm disabled:opacity-40 ${isCurrent ? "bg-muted/60 text-primary" : ""}`}
++              >
++                <span className="text-muted-foreground flex w-6 shrink-0 justify-end tabular-nums">
++                  {isCurrent && playing ? <Pause className="h-3.5 w-3.5" /> : i + 1}
++                </span>
++                <span className="min-w-0 flex-1 truncate">
++                  {t.title}
++                  {t.artist && t.artist !== album.artist && (
++                    <span className="text-muted-foreground"> · {t.artist}</span>
++                  )}
++                </span>
++                {t.rank !== undefined && t.rank > 0 && top.has(t.rank) && (
++                  <span title="Parmi les plus écoutés de l'album sur Deezer" className="inline-flex shrink-0">
++                    <Flame className="h-3.5 w-3.5 text-orange-400" aria-label="Parmi les plus écoutés de l'album sur Deezer" />
++                  </span>
++                )}
++                <span className="text-muted-foreground shrink-0 tabular-nums">{formatTime(t.duration)}</span>
++              </button>
++            </li>
++          );
++        })}
++      </ol>
++    </div>
++  );
++}
+-- 
+2.56.1
+
