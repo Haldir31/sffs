@@ -912,7 +912,7 @@ func (r *resolver) resolve(ctx context.Context, v *version, fresh bool) (string,
 		r.mu.Unlock()
 		// Lien déjà obtenu (relance) : la lecture reprend le verdict de la précédente.
 		if sub != nil {
-			stats.playStatusIfUnset(v.id, "substitution", sub.file, sub.bucket)
+			stats.playStatusIfUnset(v.id, "substitution", sub.file, sub.bucket, sub.hash)
 		} else {
 			stats.playStatusIfUnset(v.id, "cache", "", "")
 		}

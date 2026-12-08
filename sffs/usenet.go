@@ -1549,3 +1549,16 @@ func (s *usenetSvc) bestFor(k gateKey, v *version) *streamSrc {
 	}
 	return &streamSrc{hash: best.infoHash, instant: true, bucket: best.bucket, file: bestRef.Name, remux: best.remux}
 }
+
+// indexerOf : indexeur d'une release Usenet d'après sa clé ("" si inconnue).
+func (s *usenetSvc) indexerOf(key string) string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.refs[key]; r != nil {
+		return r.Indexer
+	}
+	return ""
+}

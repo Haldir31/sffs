@@ -136,7 +136,7 @@ func (r *resolver) cached(ctx context.Context, v *version) bool {
 	delete(r.cache, v.id)
 	r.mu.Unlock()
 	log.Printf("substitution %s %q -> Usenet %q (%s)", v.id, v.name, s.file, s.bucket)
-	stats.playStatus(v.id, "substitution", s.file, s.bucket)
+	stats.playStatus(v.id, "substitution", s.file, s.bucket, s.hash)
 	return true
 }
 
@@ -190,7 +190,7 @@ func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 	// Une remplaçante Usenet reste servie tant que sa release n'est pas morte (mêmes octets).
 	if isUsenetSub(v.sub) {
 		if !usenet.isDead(strings.TrimPrefix(v.sub.hash, usenetPrefix)) {
-			stats.playStatus(v.id, "substitution", v.sub.file, v.sub.bucket)
+			stats.playStatus(v.id, "substitution", v.sub.file, v.sub.bucket, v.sub.hash)
 			return true
 		}
 		v.sub = nil
@@ -202,7 +202,7 @@ func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 	// fichier (le lecteur s'arrête : « byte ranges with other bytes »), et l'original avait été
 	// remplacé parce que le débrideur l'avait démenti, alors que la liste le disait en cache.
 	if v.sub != nil && e.instant[v.sub.hash] {
-		stats.playStatus(v.id, "substitution", v.sub.file, v.sub.bucket)
+		stats.playStatus(v.id, "substitution", v.sub.file, v.sub.bucket, v.sub.hash)
 		return true
 	}
 	if e.instant[v.infoHash] && !alkoDown {
@@ -236,7 +236,7 @@ func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 				log.Printf("substitution %s %q -> %s (même fichier, autre torrent)", v.id, v.name, short8(h))
 				v.sub = &s
 				delete(r.cache, v.id)
-				stats.playStatus(v.id, "substitution", s.file, s.bucket)
+				stats.playStatus(v.id, "substitution", s.file, s.bucket, s.hash)
 				return true
 			}
 		}
@@ -250,7 +250,7 @@ func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 				v.sub = &s
 				v.sizeExact = false
 				delete(r.cache, v.id)
-				stats.playStatus(v.id, "substitution", s.file, s.bucket)
+				stats.playStatus(v.id, "substitution", s.file, s.bucket, s.hash)
 				return true
 			}
 		}
@@ -263,7 +263,7 @@ func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 			v.sub = &s
 			v.sizeExact = false
 			delete(r.cache, v.id)
-			stats.playStatus(v.id, "substitution", s.file, s.bucket)
+			stats.playStatus(v.id, "substitution", s.file, s.bucket, s.hash)
 			return true
 		}
 	}
@@ -282,7 +282,7 @@ func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 			v.sub = &s
 			v.sizeExact = false // taille réelle apprise juste après
 			delete(r.cache, v.id)
-			stats.playStatus(v.id, "substitution", s.file, b)
+			stats.playStatus(v.id, "substitution", s.file, b, s.hash)
 			return true
 		}
 	}

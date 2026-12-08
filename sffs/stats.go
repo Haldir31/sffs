@@ -45,8 +45,12 @@ type playEvent struct {
 	Position    int64       `json:"position,omitempty"`      // fin de la dernière lecture
 	FirstByteMs int64       `json:"first_byte_ms,omitempty"` // ouverture -> premiers octets
 	Stalls      int         `json:"stalls,omitempty"`        // lectures de plus de 500 ms
-	StallMs     int64       `json:"stall_ms,omitempty"`
-	openedAt    time.Time
+
+	// Origine de la version remplaçante : usenet, alko ou ad (+ indexeur Usenet).
+	ServedSource  string `json:"served_source,omitempty"`
+	ServedIndexer string `json:"served_indexer,omitempty"`
+	StallMs       int64  `json:"stall_ms,omitempty"`
+	openedAt      time.Time
 }
 
 type watchPass struct {
@@ -365,13 +369,19 @@ func (s *statsStore) play(id string) *playEvent {
 }
 
 // playStatus : verdict du cache pour une version (seulement pendant une lecture).
-func (s *statsStore) playStatus(id, status, served, bucket string) {
+// hash (facultatif) : identifiant de la source servie, pour en noter l'origine.
+func (s *statsStore) playStatus(id, status, served, bucket string, hash ...string) {
+	var src, ix string
+	if len(hash) > 0 && hash[0] != "" {
+		src, ix = sourceOfHash(hash[0])
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.play(id)
 	if p == nil || (p.Status == status && p.Served == served) {
 		return
 	}
+	p.ServedSource, p.ServedIndexer = src, ix
 	switch status {
 	case "cache":
 		s.c.Cached++
@@ -389,13 +399,13 @@ func (s *statsStore) playStatus(id, status, served, bucket string) {
 }
 
 // playStatusIfUnset : comme playStatus, seulement si la lecture n'a pas encore de verdict.
-func (s *statsStore) playStatusIfUnset(id, status, served, bucket string) {
+func (s *statsStore) playStatusIfUnset(id, status, served, bucket string, hash ...string) {
 	s.mu.Lock()
 	p := s.play(id)
 	unset := p != nil && p.Status == ""
 	s.mu.Unlock()
 	if unset {
-		s.playStatus(id, status, served, bucket)
+		s.playStatus(id, status, served, bucket, hash...)
 	}
 }
 

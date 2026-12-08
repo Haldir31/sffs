@@ -19,6 +19,16 @@ const STATUS = {
   "": ["Sans verdict", ""],
 };
 
+// Origine d'une version : Usenet (indexeur), Alkodiques ou StreamFusion (AllDebrid).
+const SOURCE = { usenet: ["Usenet", "info"], alko: ["Alkodiques", "accent"], ad: ["AllDebrid", ""] };
+function sourceBadge(src, ix) {
+  if (!src) return "";
+  const [label, cls] = SOURCE[src] || [src, ""];
+  return badge(src === "usenet" && ix ? `${label} · ${ix}` : label, cls);
+}
+// Source réellement lue : celle de la remplaçante si la version a été remplacée.
+const playSource = (p) => (p.status === "substitution" && p.served_source ? p.served_source : p.source);
+
 let tab = "dashboard";
 let timer = null;
 let plays = [];
@@ -202,7 +212,7 @@ function renderLive() {
     const version = p.status === "substitution" && p.served ? p.served : t.file;
     return `<div class="live-row">
       <div class="live-main"><div class="title">${esc(t.title)}</div><div class="file">${esc(version)}</div>${whoLine(p)}</div>
-      <div class="live-meta">${badge(label, cls)}
+      <div class="live-meta">${sourceBadge(playSource(p), p.status === "substitution" && p.served_source ? p.served_indexer : p.indexer)} ${badge(label, cls)}
         ${progress(p)}
         <span><b>${rate !== undefined ? bytes(rate) + "/s" : "…"}</b> <span class="muted">débit</span></span>
         <span><b>${ms(p.first_byte_ms)}</b> <span class="muted">1er octet</span></span>
@@ -457,9 +467,12 @@ function renderPlays() {
   const q = $("play-search").value.trim().toLowerCase();
   const f = $("play-filter").value;
   const days = +$("play-period").value;
+  const sf = $("play-source").value;
   const now = serverNow;
   const rows = plays.filter((p) => now - new Date(p.at) < days * 86400e3 &&
-    (!f || p.status === f) && (!q || p.path.toLowerCase().includes(q)));
+    (!f || p.status === f) && (!sf || playSource(p) === sf) && (!q || p.path.toLowerCase().includes(q)));
+  const bySrc = { usenet: 0, alko: 0, ad: 0 };
+  for (const p of rows) if (playSource(p) in bySrc) bySrc[playSource(p)]++;
 
   const ok = rows.filter((p) => ["cache", "substitution", "community"].includes(p.status)).length;
   const sub = rows.filter((p) => p.status === "substitution").length;
@@ -469,6 +482,7 @@ function renderPlays() {
     tile("Lectures", num(rows.length), days === 1 ? "sur 24 heures" : `sur ${days} jours`),
     tile("Lancées sans téléchargement", rows.length ? Math.round((ok / rows.length) * 100) + " %" : "–", `${num(ok)} sur ${num(rows.length)}`),
     tile("Remplacées", num(sub), "par une version en cache"),
+    tile("Par source", `${num(bySrc.usenet)} · ${num(bySrc.alko)} · ${num(bySrc.ad)}`, "Usenet · Alkodiques · AllDebrid"),
     tile("Délai médian du lien", ms(med), "réponse d'AllDebrid"),
     tile("Données lues", bytes(rows.reduce((a, p) => a + (p.bytes || 0), 0)), ""),
   ].join("");
@@ -477,15 +491,15 @@ function renderPlays() {
     const t = titleOf(p.path);
     const [label, cls] = STATUS[p.status || ""] || [p.status, ""];
     const served = p.status === "substitution" && p.served
-      ? `<div class="file">${esc(p.served)}</div>${p.bucket ? `<span class="muted small">${esc(p.bucket === "unknown" ? "qualité inconnue" : p.bucket + "p")}</span>` : ""}`
+      ? `<div class="file">${esc(p.served)}</div>${p.served_source ? sourceBadge(p.served_source, p.served_indexer) + " " : ""}${p.bucket ? `<span class="muted small">${esc(p.bucket === "unknown" ? "qualité inconnue" : p.bucket + "p")}</span>` : ""}`
       : `<span class="muted">${["uncached", "no_imdb", "", "list_error"].includes(p.status || "") ? "–" : "originale"}</span>`;
     const err = p.errors ? `<div class="error small">${num(p.errors)} erreur(s) : ${esc(p.last_error)}</div>` : "";
     return `<tr><td class="when">${esc(when(p.at))}</td>
       <td><button class="linkish title" data-goto-kind="${t.series ? "série" : "film"}" data-goto-dir="${esc((p.path || "").split("/")[1] || "")}">${esc(t.title)}</button><div class="file">${esc(t.file)}</div>${whoLine(p)}${err}</td>
-      <td>${badge(label, cls)}${isLive(p, serverNow) ? " " + badge("En cours", "ok") : ""}</td><td>${served}</td>
+      <td>${sourceBadge(p.source, p.indexer)}</td><td>${badge(label, cls)}${isLive(p, serverNow) ? " " + badge("En cours", "ok") : ""}</td><td>${served}</td>
       <td class="num">${progress(p) || "–"}</td><td class="num">${ms(p.resolve_ms)}</td><td class="num">${ms(p.first_byte_ms)}</td>
       <td class="num">${p.process ? stalls(p) : "–"}</td><td class="num">${p.bytes ? bytes(p.bytes) : "–"}</td></tr>`;
-  }).join("") : `<tr><td colspan="9" class="empty">Aucune lecture sur cette période</td></tr>`;
+  }).join("") : `<tr><td colspan="10" class="empty">Aucune lecture sur cette période</td></tr>`;
 }
 
 // ---------------------------------------------------------------- configuration
@@ -570,7 +584,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     showLogin();
   });
   for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => selectTab(b.dataset.tab));
-  for (const id of ["play-search", "play-filter", "play-period"]) $(id).addEventListener("input", renderPlays);
+  for (const id of ["play-search", "play-filter", "play-source", "play-period"]) $(id).addEventListener("input", renderPlays);
   for (const id of ["chg-search", "chg-state", "chg-kind", "chg-period"]) $(id).addEventListener("input", renderChanges);
   const togglePass = (ev) => {
     const tr = ev.target.closest("tr[data-pass]");

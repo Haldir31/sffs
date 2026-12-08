@@ -270,9 +270,45 @@ func (u *uiServer) status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, stats.view(u.cfg, st))
 }
 
+// playView : une lecture et l'origine de la version demandée (usenet, alko ou ad).
+type playView struct {
+	playEvent
+	Source  string `json:"source"`
+	Indexer string `json:"indexer,omitempty"`
+}
+
 func (u *uiServer) plays(w http.ResponseWriter, r *http.Request) {
 	n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	writeJSON(w, stats.recentPlays(n))
+	ps := stats.recentPlays(n)
+	out := make([]playView, len(ps))
+	for i, p := range ps {
+		out[i].playEvent = p
+		out[i].Source, out[i].Indexer = sourceOfID(p.ID)
+	}
+	writeJSON(w, out)
+}
+
+// sourceOfID : origine d'une version d'après son identifiant (nzb-<clé>[-sNNeNN], alko-…, sinon StreamFusion).
+func sourceOfID(id string) (string, string) {
+	switch {
+	case strings.HasPrefix(id, "nzb-"):
+		key, _, _ := strings.Cut(strings.TrimPrefix(id, "nzb-"), "-")
+		return "usenet", usenet.indexerOf(key)
+	case strings.HasPrefix(id, "alko-"):
+		return "alko", ""
+	}
+	return "ad", ""
+}
+
+// sourceOfHash : origine d'une source servie d'après son identifiant (usenet:<clé>, alko:…, sinon hash de torrent).
+func sourceOfHash(h string) (string, string) {
+	switch {
+	case strings.HasPrefix(h, usenetPrefix):
+		return "usenet", usenet.indexerOf(strings.TrimPrefix(h, usenetPrefix))
+	case strings.HasPrefix(h, alkoPrefix):
+		return "alko", ""
+	}
+	return "ad", ""
 }
 
 type configEntry struct {
