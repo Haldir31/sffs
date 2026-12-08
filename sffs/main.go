@@ -469,8 +469,8 @@ func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 			name += fmt.Sprintf(" (%d)", year)
 		}
 		m.dirName = fmt.Sprintf("%s {tmdb-%d}", name, tmdb)
-		if !gate.allow(false, tmdb, len(alko[tmdb]) > 0, m.dirName) {
-			continue // catalogue Alkodiques : masqué tant qu'il n'est pas débloqué (gate.go)
+		if !gate.allow(false, tmdb, len(alko[tmdb]) > 0 || len(nzbs[tmdb]) > 0) {
+			continue // ni Alkodiques, ni Usenet, ni demande : masqué (gate.go)
 		}
 		for _, v := range m.versions {
 			v.tmdb = tmdb
@@ -1678,8 +1678,7 @@ func main() {
 	}
 	loadKnown(knownPath)
 	dataDir := filepath.Dir(knownPath)
-	configureGate(cfg.alkoOnly, envOr("SFFS_UNLOCK_FILE", filepath.Join(dataDir, "unlocked.json")),
-		envOr("SFFS_UI_HISTORY", filepath.Join(dataDir, "play-history.json")))
+	configureGate(cfg.alkoOnly, envOr("SFFS_UNLOCK_FILE", filepath.Join(dataDir, "unlocked.json")))
 	if cfg.alkoOnly {
 		startUnlockSocket(os.Getenv("SFFS_API_SOCKET"))
 	}

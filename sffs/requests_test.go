@@ -24,14 +24,14 @@ func TestRequestQueuedThenSearched(t *testing.T) {
 }
 
 func TestUnlockQuiet(t *testing.T) {
-	g := &titleGate{enabled: true, unlocked: map[gateKey]unlockEntry{}, hidden: map[gateKey]string{{tmdb: 1}: "A"}, requests: make(chan gateKey, 4)}
-	if n := g.unlockQuiet([]gateKey{{tmdb: 1}, {tmdb: 2}}, "nouveauté Usenet"); n != 2 {
+	g := &titleGate{enabled: true, unlocked: map[gateKey]unlockEntry{}, requests: make(chan gateKey, 4)}
+	if n := g.unlockQuiet([]gateKey{{tmdb: 1}, {tmdb: 2}}, "import InfiniDysk"); n != 2 {
 		t.Fatalf("%d débloqués", n)
 	}
 	if n := g.unlockQuiet([]gateKey{{tmdb: 1}}, "x"); n != 0 || len(g.requests) != 0 {
 		t.Fatal("déblocage répété ou rechargement demandé")
 	}
-	if !g.allow(false, 1, false, "A") {
+	if !g.allow(false, 1, false) {
 		t.Fatal("titre débloqué masqué")
 	}
 }

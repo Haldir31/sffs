@@ -298,8 +298,8 @@ func loadSeries(ctx context.Context, cfg config) ([]*show, error) {
 	var out []*show
 	for i, id := range ids {
 		sh := built[i]
-		if sh != nil && !gate.allow(true, id, len(alko[id]) > 0, sh.dirName) {
-			continue // catalogue Alkodiques : masqué tant qu'il n'est pas débloqué (gate.go)
+		if sh != nil && !gate.allow(true, id, len(alko[id]) > 0 || len(nzbs[id]) > 0) {
+			continue // ni Alkodiques, ni Usenet, ni demande : masqué (gate.go)
 		}
 		if sh != nil {
 			out = append(out, sh)

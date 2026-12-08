@@ -829,17 +829,6 @@ func (s *usenetSvc) pollHead(ix usenetIndexer, cats string, series bool) {
 	}
 	s.polls[hk] = usenetPoll{At: time.Now(), Fresh: total, Error: pollErr}
 	s.mu.Unlock()
-	if s.cfg.ShowTitles && len(touched) > 0 {
-		// Nouveautés : présentées d'office (et gardées), comme la veille d'Ether ouvre un titre
-		// récent dès qu'une release correspond. Le rattrapage et les recherches n'en font rien.
-		keys := make([]gateKey, 0, len(touched))
-		for k := range touched {
-			keys = append(keys, k)
-		}
-		if n := gate.unlockQuiet(keys, "nouveauté Usenet"); n > 0 {
-			log.Printf("usenet : %s %s : %d nouveautés présentées", ix.Name, kindName(series), n)
-		}
-	}
 	if total > 0 {
 		log.Printf("usenet : %s %s : %d nouvelles releases, %d titres", ix.Name, kindName(series), total, len(touched))
 		notify(touched)
@@ -1017,8 +1006,8 @@ func (s *usenetSvc) imdbOf(ctx context.Context, k gateKey) string {
 	return im
 }
 
-// searchFree : recherche texte (Silo) ; les 5 premiers titres trouvés sont débloqués, comme la
-// recherche d'Ether met ses premiers résultats en tête de file.
+// searchFree : recherche texte (Silo) ; les titres trouvés sont présentés au rechargement
+// (un titre ayant une release Usenet fait partie du catalogue).
 func (s *usenetSvc) searchFree(q string) {
 	q = strings.TrimSpace(q)
 	if len([]rune(fold(q))) < 4 || s.recent("texte|"+fold(q), 6*time.Hour) {
@@ -1051,23 +1040,14 @@ func (s *usenetSvc) searchFree(q string) {
 		}
 		s.add(ix, items, false)
 	}
-	unlocked := 0
-	for _, k := range order {
-		if unlocked >= searchUnlockLimit {
-			break
-		}
-		if gate.unlock(k, "recherche Usenet") {
-			unlocked++
-		}
-	}
 	touched := map[gateKey]bool{}
 	for _, k := range order {
 		touched[k] = true
 	}
 	notify(touched)
-	s.note(&s.searches, usenetEvent{At: time.Now(), What: "« " + q + " »", Result: fmt.Sprintf("%d titres, %d débloqués", len(order), unlocked), OK: len(order) > 0})
+	s.note(&s.searches, usenetEvent{At: time.Now(), What: "« " + q + " »", Result: fmt.Sprintf("%d titres", len(order)), OK: len(order) > 0})
 	if len(order) > 0 {
-		log.Printf("usenet : recherche %q : %d titres, %d débloqués", q, len(order), unlocked)
+		log.Printf("usenet : recherche %q : %d titres", q, len(order))
 	}
 }
 

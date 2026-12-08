@@ -1,17 +1,15 @@
 package main
 
-// Catalogue limité aux Alkodiques, comme Ether-Remix réglé sur « Films / Séries :
-// uniquement les Alkodiques » avec une recherche sur tout le catalogue
-// (SFFS_ALKO_ONLY=1). Un film ou une série n'est présenté que s'il a au moins
-// un fichier des Alkodiques ; ses autres versions (torrents) restent proposées.
-// Les autres titres de StreamFusion restent connus mais masqués : une recherche
-// (Silo, ou POST /api/unlock/search) ou une demande (POST /api/unlock) les
-// « débloque », et ils sont alors présentés avec leurs torrents, comme un titre
-// trouvé par la recherche d'Ether se lit avec les autres sources. Les titres
-// déjà lus (historique) sont débloqués d'office, pour que rien de ce qui a été
-// regardé ne disparaisse. La liste est gardée sur disque (SFFS_UNLOCK_FILE).
-// Rien n'est demandé au débrideur ici : la disponibilité est vérifiée à la
-// lecture, comme pour toute version.
+// Catalogue limité aux sources propres (SFFS_ALKO_ONLY=1). Un film ou une série
+// n'est présenté que s'il a au moins un fichier des Alkodiques, une release
+// Usenet (veille, rattrapage ou recherche), ou s'il a été demandé (plugin de
+// demandes de Silo, import groupé, POST /api/unlock) ; ses autres versions
+// (torrents de StreamFusion) restent alors proposées. Les autres titres de
+// StreamFusion sont masqués : ni l'historique des lectures ni une recherche
+// dans Silo ne les débloquent (une recherche interroge seulement les
+// indexeurs Usenet). La liste des titres demandés est gardée sur disque
+// (SFFS_UNLOCK_FILE). Rien n'est demandé au débrideur ici : la disponibilité
+// est vérifiée à la lecture, comme pour toute version.
 
 import (
 	"crypto/subtle"
@@ -20,8 +18,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,15 +54,14 @@ type titleGate struct {
 	enabled  bool
 	path     string
 	mu       sync.Mutex
-	unlocked map[gateKey]unlockEntry
-	hidden   map[gateKey]string // titres masqués -> nom du dossier (recherche)
-	requests chan gateKey       // titres à charger maintenant (surveillance)
+	unlocked map[gateKey]unlockEntry // titres demandés
+	requests chan gateKey            // titres à charger maintenant (surveillance)
 }
 
 // gate : le filtre du processus (désactivé tant que configureGate n'a pas été appelé).
-var gate = &titleGate{unlocked: map[gateKey]unlockEntry{}, hidden: map[gateKey]string{}, requests: make(chan gateKey, 256)}
+var gate = &titleGate{unlocked: map[gateKey]unlockEntry{}, requests: make(chan gateKey, 256)}
 
-func configureGate(enabled bool, path, historyPath string) {
+func configureGate(enabled bool, path string) {
 	g := gate
 	g.mu.Lock()
 	g.enabled, g.path = enabled, path
@@ -74,34 +69,44 @@ func configureGate(enabled bool, path, historyPath string) {
 	if !enabled {
 		return
 	}
-	fresh := g.load()
-	if fresh {
-		n := g.seedFromHistory(historyPath)
-		log.Printf("catalogue Alkodiques : %d titres déjà lus débloqués d'office", n)
+	if dropped := g.load(); dropped > 0 {
+		log.Printf("catalogue : %d titres débloqués sans demande (historique, recherche, Usenet) retirés de la liste", dropped)
 		g.save()
 	}
-	log.Printf("catalogue Alkodiques : titres sans fichier des Alkodiques masqués, %d débloqués", len(g.unlocked))
+	log.Printf("catalogue : Alkodiques, Usenet et %d titres demandés", len(g.unlocked))
 }
 
-// load lit la liste ; true si le fichier n'existait pas (premier démarrage du mode).
-func (g *titleGate) load() bool {
+// requested : le déblocage vient-il d'une demande (et non de l'historique, d'une
+// recherche ou d'une nouveauté Usenet, comme avant) ?
+func requested(reason string) bool {
+	return reason == "demande" || strings.HasPrefix(reason, "import ")
+}
+
+// load lit la liste et en écarte les déblocages qui ne sont pas des demandes ;
+// renvoie leur nombre.
+func (g *titleGate) load() int {
 	b, err := os.ReadFile(g.path)
 	if err != nil {
-		return true
+		return 0
 	}
 	var raw map[string]unlockEntry
 	if json.Unmarshal(b, &raw) != nil {
-		log.Printf("catalogue Alkodiques : %s illisible, liste vide", g.path)
-		return false
+		log.Printf("catalogue : %s illisible, liste vide", g.path)
+		return 0
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	dropped := 0
 	for s, e := range raw {
 		if k, ok := parseGateKey(s); ok {
+			if !requested(e.Reason) {
+				dropped++
+				continue
+			}
 			g.unlocked[k] = e
 		}
 	}
-	return false
+	return dropped
 }
 
 func (g *titleGate) save() {
@@ -124,57 +129,16 @@ func (g *titleGate) save() {
 	}
 }
 
-var historyTMDB = regexp.MustCompile(`^(films|series)/[^/]*\{tmdb-(\d+)\}`)
-
-// seedFromHistory débloque les titres de l'historique des lectures.
-func (g *titleGate) seedFromHistory(path string) int {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return 0
-	}
-	var plays []struct {
-		Path string    `json:"path"`
-		At   time.Time `json:"at"`
-	}
-	if json.Unmarshal(b, &plays) != nil {
-		return 0
-	}
+// allow : le titre est-il présenté ? own : il a un fichier des Alkodiques ou une
+// release Usenet ; sinon il faut qu'il ait été demandé.
+func (g *titleGate) allow(series bool, tmdb int64, own bool) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	n := 0
-	for _, p := range plays {
-		m := historyTMDB.FindStringSubmatch(p.Path)
-		if m == nil {
-			continue
-		}
-		id, _ := strconv.ParseInt(m[2], 10, 64)
-		k := gateKey{series: m[1] == "series", tmdb: id}
-		if _, ok := g.unlocked[k]; !ok {
-			g.unlocked[k] = unlockEntry{At: p.At, Reason: "historique"}
-			n++
-		}
-	}
-	return n
-}
-
-// allow : le titre est-il présenté ? Sinon il est retenu comme masqué (recherche).
-func (g *titleGate) allow(series bool, tmdb int64, hasAlko bool, dirName string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if !g.enabled {
+	if !g.enabled || own {
 		return true
 	}
-	k := gateKey{series: series, tmdb: tmdb}
-	if hasAlko {
-		delete(g.hidden, k)
-		return true
-	}
-	if _, ok := g.unlocked[k]; ok {
-		delete(g.hidden, k)
-		return true
-	}
-	g.hidden[k] = dirName
-	return false
+	_, ok := g.unlocked[gateKey{series: series, tmdb: tmdb}]
+	return ok
 }
 
 // unlock débloque un titre masqué et demande son chargement ; false s'il était déjà présenté.
@@ -189,7 +153,6 @@ func (g *titleGate) unlock(k gateKey, reason string) bool {
 		return false
 	}
 	g.unlocked[k] = unlockEntry{At: time.Now().UTC(), Reason: reason}
-	delete(g.hidden, k)
 	g.mu.Unlock()
 	g.save()
 	usenet.wantTitle(k) // ses releases Usenet aussi (usenet.go)
@@ -215,7 +178,6 @@ func (g *titleGate) unlockQuiet(keys []gateKey, reason string) int {
 			continue
 		}
 		g.unlocked[k] = unlockEntry{At: now, Reason: reason}
-		delete(g.hidden, k)
 		n++
 	}
 	g.mu.Unlock()
@@ -223,56 +185,6 @@ func (g *titleGate) unlockQuiet(keys []gateKey, reason string) int {
 		g.save()
 	}
 	return n
-}
-
-type gateHit struct {
-	Kind string `json:"kind"` // film | série
-	TMDB int64  `json:"tmdb"`
-	Dir  string `json:"dir"`
-}
-
-// searchHidden : titres masqués dont le nom contient tous les mots de q.
-func (g *titleGate) searchHidden(q string, limit int) []gateHit {
-	words := strings.Fields(fold(q))
-	if len(words) == 0 {
-		return nil
-	}
-	g.mu.Lock()
-	var hits []gateHit
-	for k, d := range g.hidden {
-		f := fold(d)
-		ok := true
-		for _, w := range words {
-			if !strings.Contains(f, w) {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			kind := "film"
-			if k.series {
-				kind = "série"
-			}
-			hits = append(hits, gateHit{Kind: kind, TMDB: k.tmdb, Dir: d})
-		}
-	}
-	g.mu.Unlock()
-	// Titre commençant par la recherche d'abord, puis le plus court (le plus proche).
-	prefix := strings.Join(words, " ")
-	sort.Slice(hits, func(i, j int) bool {
-		pi, pj := strings.HasPrefix(fold(hits[i].Dir), prefix), strings.HasPrefix(fold(hits[j].Dir), prefix)
-		if pi != pj {
-			return pi
-		}
-		if len(hits[i].Dir) != len(hits[j].Dir) {
-			return len(hits[i].Dir) < len(hits[j].Dir)
-		}
-		return hits[i].Dir < hits[j].Dir
-	})
-	if limit > 0 && len(hits) > limit {
-		hits = hits[:limit]
-	}
-	return hits
 }
 
 // pending vide la file des titres à charger.
@@ -322,8 +234,9 @@ func (u *uiServer) unlockTitle(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"unlocked": added, "key": k.String()})
 }
 
-// unlockSearch : POST /api/unlock/search {"q":"…"} débloque les 5 premiers titres masqués
-// trouvés, comme la recherche d'Ether-Remix met ses 5 premiers résultats en tête de file.
+// unlockSearch : POST /api/unlock/search {"q":"…"} (recherche de Silo) : interroge les
+// indexeurs Usenet ; les titres qu'ils trouvent sont présentés au rechargement. Les
+// titres masqués de StreamFusion ne sont plus débloqués par une recherche.
 func (u *uiServer) unlockSearch(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Q string `json:"q"`
@@ -332,24 +245,9 @@ func (u *uiServer) unlockSearch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "q attendu", http.StatusBadRequest)
 		return
 	}
-	usenet.searchText(in.Q) // titres absents de StreamFusion : chez les indexeurs Usenet (usenet.go)
-	hits := gate.searchHidden(in.Q, searchUnlockLimit)
-	var unlocked []gateHit
-	for _, h := range hits {
-		if gate.unlock(gateKey{series: h.Kind == "série", tmdb: h.TMDB}, "recherche") {
-			unlocked = append(unlocked, h)
-		}
-	}
-	if len(unlocked) > 0 {
-		log.Printf("recherche %q : %d titres débloqués", in.Q, len(unlocked))
-	}
-	if unlocked == nil {
-		unlocked = []gateHit{}
-	}
-	writeJSON(w, map[string]any{"unlocked": unlocked})
+	usenet.searchText(in.Q)
+	writeJSON(w, map[string]any{"unlocked": []any{}})
 }
-
-const searchUnlockLimit = 5
 
 // startUnlockSocket sert les déblocages sur une socket Unix (SFFS_API_SOCKET) : Silo,
 // qui voit le dossier en lecture seule, y transmet ses recherches sans réseau ni mot

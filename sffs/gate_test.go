@@ -14,53 +14,53 @@ import (
 func withGate(t *testing.T) *titleGate {
 	t.Helper()
 	old := gate
-	gate = &titleGate{unlocked: map[gateKey]unlockEntry{}, hidden: map[gateKey]string{}, requests: make(chan gateKey, 8)}
+	gate = &titleGate{unlocked: map[gateKey]unlockEntry{}, requests: make(chan gateKey, 8)}
 	t.Cleanup(func() { gate = old })
 	return gate
 }
 
-func TestGateAlkoOnlyAndUnlock(t *testing.T) {
+func TestGateOwnSourcesAndRequests(t *testing.T) {
 	g := withGate(t)
 	dir := t.TempDir()
-	hist := filepath.Join(dir, "play-history.json")
-	os.WriteFile(hist, []byte(`[{"path":"films/Vu (2001) {tmdb-7}/Vu [aa].mkv","at":"2026-11-01T00:00:00Z"},
-{"path":"series/Drama (2018) {tmdb-81821}/Season 01/Drama - S01E01 - x [bb].mkv","at":"2026-11-02T00:00:00Z"}]`), 0o600)
-	configureGate(true, filepath.Join(dir, "unlocked.json"), hist)
+	list := filepath.Join(dir, "unlocked.json")
+	// Liste d'avant : seuls les déblocages venus d'une demande sont gardés.
+	os.WriteFile(list, []byte(`{"movie:7":{"at":"2026-11-01T00:00:00Z","reason":"historique"},
+"series:81821":{"at":"2026-11-02T00:00:00Z","reason":"recherche"},
+"movie:8":{"at":"2026-11-02T00:00:00Z","reason":"nouveauté Usenet"},
+"movie:9":{"at":"2026-11-02T00:00:00Z","reason":"import InfiniDysk"},
+"series:10":{"at":"2026-11-02T00:00:00Z","reason":"demande"}}`), 0o600)
+	configureGate(true, list)
 
-	if g.allow(false, 1, false, "Ancien (1968) {tmdb-1}") {
-		t.Fatal("sans fichier des Alkodiques : masqué")
+	if g.allow(false, 1, false) {
+		t.Fatal("ni Alkodiques, ni Usenet, ni demande : masqué")
 	}
-	if !g.allow(false, 2, true, "Alien (1979) {tmdb-2}") {
-		t.Fatal("titre des Alkodiques : présenté")
+	if !g.allow(false, 2, true) {
+		t.Fatal("Alkodiques ou Usenet : présenté")
 	}
-	if !g.allow(false, 7, false, "Vu (2001) {tmdb-7}") || !g.allow(true, 81821, false, "Drama (2018) {tmdb-81821}") {
-		t.Fatal("déjà lus (historique) : débloqués d'office")
+	if g.allow(false, 7, false) || g.allow(true, 81821, false) || g.allow(false, 8, false) {
+		t.Fatal("historique, recherche, nouveauté Usenet : plus débloqués")
 	}
-	hits := g.searchHidden("ancien", 5)
-	if len(hits) != 1 || hits[0].TMDB != 1 || hits[0].Kind != "film" {
-		t.Fatalf("recherche %+v", hits)
+	if !g.allow(false, 9, false) || !g.allow(true, 10, false) {
+		t.Fatal("demandes (import compris) : présentées")
 	}
-	if !g.unlock(gateKey{tmdb: 1}, "recherche") || g.unlock(gateKey{tmdb: 1}, "recherche") {
+	if !g.unlock(gateKey{tmdb: 1}, "demande") || g.unlock(gateKey{tmdb: 1}, "demande") {
 		t.Fatal("déblocage une seule fois")
 	}
 	if mids, sids := g.pending(); len(mids) != 1 || mids[0] != 1 || len(sids) != 0 {
 		t.Fatalf("file %v %v", mids, sids)
 	}
-	if !g.allow(false, 1, false, "Ancien (1968) {tmdb-1}") || len(g.searchHidden("ancien", 5)) != 0 {
-		t.Fatal("débloqué : présenté, plus dans les masqués")
-	}
 
-	// Redémarrage : la liste est relue, l'historique n'est pas réimporté.
+	// Redémarrage : la liste nettoyée est relue.
 	g2 := withGate(t)
-	configureGate(true, filepath.Join(dir, "unlocked.json"), hist)
-	if !g2.allow(false, 1, false, "x") || !g2.allow(false, 7, false, "x") {
-		t.Fatal("liste perdue au redémarrage")
+	configureGate(true, list)
+	if !g2.allow(false, 1, false) || !g2.allow(false, 9, false) || g2.allow(false, 7, false) {
+		t.Fatal("liste perdue ou non nettoyée au redémarrage")
 	}
 }
 
 func TestGateDisabledShowsAll(t *testing.T) {
 	g := withGate(t)
-	if !g.allow(false, 1, false, "x") || g.unlock(gateKey{tmdb: 1}, "demande") {
+	if !g.allow(false, 1, false) || g.unlock(gateKey{tmdb: 1}, "demande") {
 		t.Fatal("mode désactivé : tout est présenté, rien à débloquer")
 	}
 }
@@ -68,7 +68,6 @@ func TestGateDisabledShowsAll(t *testing.T) {
 func TestUnlockSocket(t *testing.T) {
 	g := withGate(t)
 	g.enabled = true
-	g.allow(false, 42, false, "Introuvable Ailleurs (1999) {tmdb-42}")
 	sock := filepath.Join(t.TempDir(), "s.sock")
 	startUnlockSocket(sock)
 	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -80,10 +79,10 @@ func TestUnlockSocket(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(string(body), `"tmdb":42`) {
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"unlocked":[]`) {
 		t.Fatalf("%d %s", resp.StatusCode, body)
 	}
-	if mids, _ := g.pending(); len(mids) != 1 || mids[0] != 42 {
-		t.Fatalf("file %v", mids)
+	if mids, _ := g.pending(); len(mids) != 0 {
+		t.Fatalf("une recherche ne débloque plus : file %v", mids)
 	}
 }
