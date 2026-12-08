@@ -1,0 +1,1412 @@
+From 9b3cdbca3d05c75930614f99a222716a02ba519c Mon Sep 17 00:00:00 2001
+From: haldir <haldir@localhost>
+Date: Tue, 8 Dec 2026 07:08:06 +0000
+Subject: [PATCH] sffs : bande originale lue en entier avec Deezer, sans Apple
+ Music
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Les pistes Deezer de la section « Bande originale » se lisent en entier
+dans Silo Web : GET /api/v2/sffs/soundtrack/stream/{deezer_id} relaie le
+morceau dans la meilleure qualité autorisée (FLAC pour un compte HiFi, sinon MP3 320 ou 128) avec la session (ARL) du compte
+Deezer lue dans SFFS_DEEZER_ARL_FILE. Code repris du résolveur OpenDeezer
+d'Ether-Remix (GPL-3) via le SDK OpenDeezer : flux déchiffré au fil de
+l'eau, plages HTTP, rien n'est écrit sur le disque ; un aperçu de 30 s
+n'est jamais servi comme un morceau entier, et seul le CDN Deezer en HTTPS
+est contacté.
+
+Les pistes portent leur identifiant Deezer (deezer_id) et la réponse dit
+si le serveur lit les morceaux entiers (full_playback). Silo Web lit le
+morceau entier, enchaîne les pistes (« Écouter l'album en entier ») et
+retombe sur l'extrait si la lecture complète échoue.
+
+Apple Music est retiré de la section : plus de recherche dans le catalogue
+Apple (API iTunes Search), plus de lien ni de lecteur intégré Apple Music
+(embed.music.apple.com sort de frame-src) ; l'album vient de Deezer seul.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
+---
+ contracts/api/v2/openapi.json                 | 157 ++++++-
+ go.mod                                        |   5 +
+ go.sum                                        |  11 +
+ internal/apiv2/sffs_soundtrack.go             |  86 +++-
+ internal/server/frontend.go                   |   3 +-
+ internal/soundtrack/apple.go                  | 114 -----
+ internal/soundtrack/deezerstream.go           | 438 ++++++++++++++++++
+ internal/soundtrack/soundtrack.go             |  52 +--
+ internal/soundtrack/soundtrack_test.go        |  27 +-
+ .../components/SoundtrackSection.tsx          | 137 +++---
+ 10 files changed, 790 insertions(+), 240 deletions(-)
+ delete mode 100644 internal/soundtrack/apple.go
+ create mode 100644 internal/soundtrack/deezerstream.go
+
+diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
+index f38b44472..32b77ccf1 100644
+--- a/contracts/api/v2/openapi.json
++++ b/contracts/api/v2/openapi.json
+@@ -61634,26 +61634,23 @@
+             "$ref": "#/components/schemas/SffsSoundtrackAlbum",
+             "description": "Absent when no soundtrack album is found"
+           },
++          "full_playback": {
++            "description": "The server streams whole Deezer tracks",
++            "type": "boolean"
++          },
+           "tunefind_url": {
+             "type": "string"
+           }
+         },
+         "required": [
+-          "tunefind_url"
++          "tunefind_url",
++          "full_playback"
+         ],
+         "type": "object"
+       },
+       "SffsSoundtrackAlbum": {
+         "additionalProperties": false,
+         "properties": {
+-          "apple_id": {
+-            "description": "Apple Music album ID, for the embeddable Apple Music player",
+-            "type": "string"
+-          },
+-          "apple_url": {
+-            "description": "The soundtrack in Apple Music",
+-            "type": "string"
+-          },
+           "artist": {
+             "type": "string"
+           },
+@@ -61664,7 +61661,7 @@
+             "type": "string"
+           },
+           "source": {
+-            "description": "Deezer or Apple Music",
++            "description": "Deezer",
+             "type": "string"
+           },
+           "title": {
+@@ -61696,6 +61693,11 @@
+           "artist": {
+             "type": "string"
+           },
++          "deezer_id": {
++            "description": "Deezer track ID; with full_playback, GET /sffs/soundtrack/stream/{deezer_id} plays the whole track",
++            "format": "int64",
++            "type": "integer"
++          },
+           "duration": {
+             "format": "int64",
+             "type": "integer"
+@@ -258722,6 +258724,141 @@
+         "x-silo-class": "authenticated"
+       }
+     },
++    "/api/v2/sffs/soundtrack/stream/{deezer_id}": {
++      "get": {
++        "operationId": "streamSffsSoundtrackTrack",
++        "parameters": [
++          {
++            "in": "path",
++            "name": "deezer_id",
++            "required": true,
++            "schema": {
++              "pattern": "^[1-9][0-9]{0,18}$",
++              "type": "string"
++            }
++          },
++          {
++            "description": "Track length in seconds, to recognise a disguised preview",
++            "in": "query",
++            "name": "duration",
++            "schema": {
++              "type": "integer"
++            }
++          }
++        ],
++        "responses": {
++          "200": {
++            "content": {
++              "audio/flac": {
++                "schema": {
++                  "contentMediaType": "application/octet-stream",
++                  "format": "binary",
++                  "type": "string"
++                }
++              },
++              "audio/mpeg": {
++                "schema": {
++                  "contentMediaType": "application/octet-stream",
++                  "format": "binary",
++                  "type": "string"
++                }
++              }
++            },
++            "description": "Whole track"
++          },
++          "206": {
++            "content": {
++              "audio/flac": {
++                "schema": {
++                  "contentMediaType": "application/octet-stream",
++                  "format": "binary",
++                  "type": "string"
++                }
++              },
++              "audio/mpeg": {
++                "schema": {
++                  "contentMediaType": "application/octet-stream",
++                  "format": "binary",
++                  "type": "string"
++                }
++              }
++            },
++            "description": "Partial track"
++          },
++          "401": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Unauthorized"
++          },
++          "403": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Forbidden"
++          },
++          "404": {
++            "description": "Track unavailable (no Deezer session, or Deezer only offers a preview)"
++          },
++          "416": {
++            "description": "Range not satisfiable"
++          },
++          "429": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Too Many Requests"
++          },
++          "500": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Internal Server Error"
++          },
++          "502": {
++            "description": "Deezer refused the stream"
++          },
++          "503": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Service Unavailable"
++          }
++        },
++        "security": [
++          {
++            "bearerAuth": []
++          }
++        ],
++        "summary": "Stream a whole soundtrack track from Deezer with the server's Deezer session.",
++        "tags": [
++          "catalog"
++        ],
++        "x-silo-class": "authenticated",
++        "x-silo-raw-protocol": "audio-bytes",
++        "x-silo-raw-reason": "Audio bytes and range semantics bypass JSON encoding."
++      }
++    },
+     "/api/v2/shuffles": {
+       "post": {
+         "operationId": "createShuffle",
+diff --git a/go.mod b/go.mod
+index 2bfca0845..d937b26f9 100644
+--- a/go.mod
++++ b/go.mod
+@@ -4,6 +4,7 @@ go 1.27.4
+ 
+ require (
+ 	filippo.io/age v1.3.2
++	github.com/Cycl0o0/OpenDeezer/v3 v3.1.4
+ 	github.com/DataDog/go-sqllexer v0.2.5
+ 	github.com/SherClockHolmes/webpush-go v1.4.0
+ 	github.com/Silo-Server/silo-plugin-sdk v0.40.0
+@@ -106,6 +107,7 @@ require (
+ 	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.2 // indirect
+ 	github.com/axiomhq/hyperloglog v0.2.6 // indirect
+ 	github.com/beorn7/perks v1.0.1 // indirect
++	github.com/bogem/id3v2/v2 v2.1.4 // indirect
+ 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
+ 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
+ 	github.com/cloudflare/circl v1.6.3 // indirect
+@@ -119,6 +121,9 @@ require (
+ 	github.com/fatih/color v1.19.0 // indirect
+ 	github.com/fxamacker/cbor/v2 v2.9.3 // indirect
+ 	github.com/gaissmai/bart v0.29.0 // indirect
++	github.com/go-flac/flacpicture v0.3.0 // indirect
++	github.com/go-flac/flacvorbis v0.2.0 // indirect
++	github.com/go-flac/go-flac v1.0.0 // indirect
+ 	github.com/go-jose/go-jose/v4 v4.1.6 // indirect
+ 	github.com/go-json-experiment/json v0.0.0-20260820222146-c27c302e5fc3 // indirect
+ 	github.com/go-logr/logr v1.4.4 // indirect
+diff --git a/go.sum b/go.sum
+index d51510091..24a821bbc 100644
+--- a/go.sum
++++ b/go.sum
+@@ -42,6 +42,8 @@ github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/internal v1.2.0 h1:nCYfg
+ github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/internal v1.2.0/go.mod h1:ucUjca2JtSZboY8IoUqyQyuuXvwbMBVwFOm0vdQPNhA=
+ github.com/AzureAD/microsoft-authentication-library-for-go v1.7.2 h1:RHK7bS+HQMslb1sZpAokUt+zTVmue0hKSs2C791hhzU=
+ github.com/AzureAD/microsoft-authentication-library-for-go v1.7.2/go.mod h1:HKpQxkWaGLJ+D/5H8QRpyQXA1eKjxkFlOMwck5+33Jk=
++github.com/Cycl0o0/OpenDeezer/v3 v3.1.4 h1:5gq1eEUnFrX/dlIQfE4Srm2/mUhflDKgeIlNS9knfCk=
++github.com/Cycl0o0/OpenDeezer/v3 v3.1.4/go.mod h1:8fAQOZiIWWCiB/yNntMJvO32zMOZs9YvjSVmAjuNch4=
+ github.com/DataDog/go-sqllexer v0.2.5 h1:G+mhNP7zhP/wADAUh4XqKodi02Bjh0IniE1Lxtq5RiA=
+ github.com/DataDog/go-sqllexer v0.2.5/go.mod h1:3xTFXBU69vUikYpESggScvC0RKYA7ZIdVrIkLwUOWdE=
+ github.com/ProtonMail/go-crypto v1.4.1 h1:9RfcZHqEQUvP8RzecWEUafnZVtEvrBVL9BiF67IQOfM=
+@@ -118,6 +120,8 @@ github.com/axiomhq/hyperloglog v0.2.6 h1:sRhvvF3RIXWQgAXaTphLp4yJiX4S0IN3MWTaAgZ
+ github.com/axiomhq/hyperloglog v0.2.6/go.mod h1:YjX/dQqCR/7QYX0g8mu8UZAjpIenz1FKM71UEsjFoTo=
+ github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
+ github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
++github.com/bogem/id3v2/v2 v2.1.4 h1:CEwe+lS2p6dd9UZRlPc1zbFNIha2mb2qzT1cCEoNWoI=
++github.com/bogem/id3v2/v2 v2.1.4/go.mod h1:l+gR8MZ6rc9ryPTPkX77smS5Me/36gxkMgDayZ9G1vY=
+ github.com/bsm/ginkgo/v2 v2.12.0 h1:Ny8MWAHyOepLGlLKYmXG4IEkioBysk6GpaRTLC8zwWs=
+ github.com/bsm/ginkgo/v2 v2.12.0/go.mod h1:SwYbGRRDovPVboqFv0tPTcG1sN61LM1Z4ARdbAV9g4c=
+ github.com/bsm/gomega v1.27.10 h1:yeMWxP2pV2fG3FgAODIY8EiRE3dy0aeFYt4l7wh6yKA=
+@@ -212,6 +216,12 @@ github.com/go-chi/chi/v5 v5.4.0 h1:+ufzvFTGKyin26Or5DLrlIDq4ygIDBVcj7oVNeeaYFE=
+ github.com/go-chi/chi/v5 v5.4.0/go.mod h1:d1IG7GtKPSjPyBP365PH8sAGVHk3qfB/IhjFNRH1wWM=
+ github.com/go-chi/cors v1.2.2 h1:Jmey33TE+b+rB7fT8MUy1u0I4L+NARQlK6LhzKPSyQE=
+ github.com/go-chi/cors v1.2.2/go.mod h1:sSbTewc+6wYHBBCW7ytsFSn836hqM7JxpglAy2Vzc58=
++github.com/go-flac/flacpicture v0.3.0 h1:LkmTxzFLIynwfhHiZsX0s8xcr3/u33MzvV89u+zOT8I=
++github.com/go-flac/flacpicture v0.3.0/go.mod h1:DPbrzVYQ3fJcvSgLFp9HXIrEQEdfdk/+m0nQCzwodZI=
++github.com/go-flac/flacvorbis v0.2.0 h1:KH0xjpkNTXFER4cszH4zeJxYcrHbUobz/RticWGOESs=
++github.com/go-flac/flacvorbis v0.2.0/go.mod h1:uIysHOtuU7OLGoCRG92bvnkg7QEqHx19qKRV6K1pBrI=
++github.com/go-flac/go-flac v1.0.0 h1:6qI9XOVLcO50xpzm3nXvO31BgDgHhnr/p/rER/K/doY=
++github.com/go-flac/go-flac v1.0.0/go.mod h1:WnZhcpmq4u1UdZMNn9LYSoASpWOCMOoxXxcWEHSzkW8=
+ github.com/go-jose/go-jose/v4 v4.1.6 h1:sNRkftxFJxwsILiQukqp5z83QBSmntVwmgRY7AqBDO4=
+ github.com/go-jose/go-jose/v4 v4.1.6/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
+ github.com/go-json-experiment/json v0.0.0-20260820222146-c27c302e5fc3 h1:UADEEmDKgfXbtnGJZ97beY5XLo9ZechG1nlU4KnRrkE=
+@@ -823,6 +833,7 @@ golang.org/x/text v0.3.0/go.mod h1:NqM8EUOU14njkJ3fqMW+pc6Ldnwhi/IjpwHt7yyuwOQ=
+ golang.org/x/text v0.3.3/go.mod h1:5Zoc/QRtKVWzQhOtBMvqHzDpF6irO9z98xDceosuGiQ=
+ golang.org/x/text v0.3.6/go.mod h1:5Zoc/QRtKVWzQhOtBMvqHzDpF6irO9z98xDceosuGiQ=
+ golang.org/x/text v0.3.7/go.mod h1:u+2+/6zg+i71rQMx5EYifcz6MCKuco9NR6JIITiCfzQ=
++golang.org/x/text v0.3.8/go.mod h1:E6s5w1FMmriuDzIBO73fBruAKo1PCIq6d2Q6DHfQ8WQ=
+ golang.org/x/text v0.7.0/go.mod h1:mrYo+phRRbMaCq/xk9113O4dZlRixOauAjOtrjsXDZ8=
+ golang.org/x/text v0.9.0/go.mod h1:e1OnstbJyHTd6l/uOt8jFFHp6TRDWZR/bV3emEE/zU8=
+ golang.org/x/text v0.13.0/go.mod h1:TvPlkZtksWOMsz7fbANvkp4WM8x/WCo/om8BMLbz+aE=
+diff --git a/internal/apiv2/sffs_soundtrack.go b/internal/apiv2/sffs_soundtrack.go
+index afe57b577..f7c418844 100644
+--- a/internal/apiv2/sffs_soundtrack.go
++++ b/internal/apiv2/sffs_soundtrack.go
+@@ -6,9 +6,15 @@ package apiv2
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"log/slog"
+ 	"net/http"
++	"strconv"
+ 	"strings"
++	"time"
++
++	"github.com/danielgtaylor/huma/v2"
++	"github.com/go-chi/chi/v5"
+ 
+ 	"github.com/Silo-Server/silo-server/internal/soundtrack"
+ )
+@@ -29,38 +35,43 @@ type SffsSoundtrackTrack struct {
+ 	Duration int    `json:"duration"`
+ 	Preview  string `json:"preview,omitempty"`
+ 	Link     string `json:"link,omitempty"`
++	DeezerID int64  `json:"deezer_id,omitempty" doc:"Deezer track ID; with full_playback, GET /sffs/soundtrack/stream/{deezer_id} plays the whole track"`
+ }
+ 
+ // SffsSoundtrackAlbum is the soundtrack album found for a work.
+ type SffsSoundtrackAlbum struct {
+-	Title    string                `json:"title"`
+-	Artist   string                `json:"artist"`
+-	Year     int                   `json:"year,omitempty"`
+-	Cover    string                `json:"cover,omitempty"`
+-	Link     string                `json:"link"`
+-	Source   string                `json:"source" doc:"Deezer or Apple Music"`
+-	AppleURL string                `json:"apple_url,omitempty" doc:"The soundtrack in Apple Music"`
+-	AppleID  string                `json:"apple_id,omitempty" doc:"Apple Music album ID, for the embeddable Apple Music player"`
+-	Tracks   []SffsSoundtrackTrack `json:"tracks"`
++	Title  string                `json:"title"`
++	Artist string                `json:"artist"`
++	Year   int                   `json:"year,omitempty"`
++	Cover  string                `json:"cover,omitempty"`
++	Link   string                `json:"link"`
++	Source string                `json:"source" doc:"Deezer"`
++	Tracks []SffsSoundtrackTrack `json:"tracks"`
+ }
+ 
+ // SffsSoundtrack is the soundtrack panel of a detail page.
+ type SffsSoundtrack struct {
+-	TunefindURL string               `json:"tunefind_url"`
+-	Album       *SffsSoundtrackAlbum `json:"album,omitempty" doc:"Absent when no soundtrack album is found"`
++	TunefindURL  string               `json:"tunefind_url"`
++	FullPlayback bool                 `json:"full_playback" doc:"The server streams whole Deezer tracks"`
++	Album        *SffsSoundtrackAlbum `json:"album,omitempty" doc:"Absent when no soundtrack album is found"`
+ }
+ 
+ // SffsSoundtrackOutput wraps SffsSoundtrack.
+ type SffsSoundtrackOutput struct{ Body SffsSoundtrack }
+ 
+-var sffsSoundtrackFinder = soundtrack.New()
++var (
++	sffsSoundtrackFinder = soundtrack.New()
++	// sffsSoundtrackStreamer lit les pistes Deezer complètes avec la session
++	// Deezer du serveur (fichier SFFS_DEEZER_ARL_FILE) ; nil sans session.
++	sffsSoundtrackStreamer = soundtrack.NewDeezerStreamerFromEnv()
++)
+ 
+ func registerSffsSoundtrack(reg *Registry) {
+ 	Register(reg, Operation{Operation: humaOp(http.MethodGet, Prefix+"/sffs/soundtrack", "getSffsSoundtrack", "catalog",
+ 		"Soundtrack album (Deezer) and Tunefind search link for a film, a series or a season."), Class: ClassAuthenticated},
+ 		func(ctx context.Context, in *SffsSoundtrackInput) (*SffsSoundtrackOutput, error) {
+ 			title := strings.TrimSpace(in.Title)
+-			out := &SffsSoundtrackOutput{Body: SffsSoundtrack{TunefindURL: soundtrack.TunefindURL(title)}}
++			out := &SffsSoundtrackOutput{Body: SffsSoundtrack{TunefindURL: soundtrack.TunefindURL(title), FullPlayback: sffsSoundtrackStreamer != nil}}
+ 			album, err := sffsSoundtrackFinder.Find(ctx, soundtrack.Query{Titles: []string{in.OriginalTitle, title}, Year: in.Year, Season: in.Season})
+ 			if err != nil {
+ 				slog.WarnContext(ctx, "sffs: bande originale indisponible", "component", "api", "error", err)
+@@ -68,7 +79,7 @@ func registerSffsSoundtrack(reg *Registry) {
+ 			}
+ 			if album != nil {
+ 				a := &SffsSoundtrackAlbum{Title: album.Title, Artist: album.Artist, Year: album.Year, Cover: album.Cover,
+-					Link: album.Link, Source: album.Source, AppleURL: album.AppleURL, AppleID: album.AppleID, Tracks: make([]SffsSoundtrackTrack, 0, len(album.Tracks))}
++					Link: album.Link, Source: album.Source, Tracks: make([]SffsSoundtrackTrack, 0, len(album.Tracks))}
+ 				for _, t := range album.Tracks {
+ 					a.Tracks = append(a.Tracks, SffsSoundtrackTrack(t))
+ 				}
+@@ -76,4 +87,51 @@ func registerSffsSoundtrack(reg *Registry) {
+ 			}
+ 			return out, nil
+ 		})
++	registerSffsSoundtrackStream(reg)
++}
++
++// registerSffsSoundtrackStream sert une piste Deezer entière (MP3, plages HTTP)
++// pour le lecteur de la section « Bande originale ». ?token= remplace l'en-tête
++// Authorization pour l'élément <audio>.
++func registerSffsSoundtrackStream(reg *Registry) {
++	audio := map[string]*huma.MediaType{"audio/mpeg": {Schema: &huma.Schema{Type: huma.TypeString, Format: "binary"}}, "audio/flac": {Schema: &huma.Schema{Type: huma.TypeString, Format: "binary"}}}
++	responses := map[string]*huma.Response{
++		"200": {Description: "Whole track", Content: audio},
++		"206": {Description: "Partial track", Content: audio},
++		"404": {Description: "Track unavailable (no Deezer session, or Deezer only offers a preview)"},
++		"416": {Description: "Range not satisfiable"},
++		"502": {Description: "Deezer refused the stream"},
++	}
++	op := Operation{Operation: huma.Operation{Method: http.MethodGet, Path: Prefix + "/sffs/soundtrack/stream/{deezer_id}", OperationID: "streamSffsSoundtrackTrack", Tags: []string{"catalog"},
++		Summary: "Stream a whole soundtrack track from Deezer with the server's Deezer session.",
++		Parameters: []*huma.Param{
++			{Name: "deezer_id", In: paramInPath, Required: true, Schema: &huma.Schema{Type: huma.TypeString, Pattern: "^[1-9][0-9]{0,18}$"}},
++			{Name: "duration", In: "query", Schema: &huma.Schema{Type: huma.TypeInteger}, Description: "Track length in seconds, to recognise a disguised preview"},
++		}, Responses: responses}, Class: ClassAuthenticated}
++	RegisterRaw(reg, RawOperation{Operation: op, Protocol: "audio-bytes", Reason: "Audio bytes and range semantics bypass JSON encoding."}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		id, err := strconv.ParseInt(chi.URLParam(r, "deezer_id"), 10, 64)
++		if err != nil || id <= 0 {
++			http.Error(w, "unknown track", http.StatusNotFound)
++			return
++		}
++		seconds, _ := strconv.Atoi(r.URL.Query().Get("duration"))
++		st, err := sffsSoundtrackStreamer.Open(r.Context(), id, seconds)
++		if err != nil {
++			if r.Context().Err() != nil {
++				return
++			}
++			status := http.StatusBadGateway
++			if errors.Is(err, soundtrack.ErrStreamUnavailable) || errors.Is(err, soundtrack.ErrPreviewOnly) {
++				status = http.StatusNotFound
++			}
++			slog.WarnContext(r.Context(), "sffs: piste de bande originale illisible", "component", "api", "deezer_id", id, "error", err)
++			http.Error(w, "track unavailable", status)
++			return
++		}
++		defer st.Close()
++		w.Header().Set("Content-Type", st.Mime)
++		w.Header().Set("Cache-Control", "private, no-store")
++		w.Header().Set("X-Content-Type-Options", "nosniff")
++		http.ServeContent(w, r, "", time.Time{}, st)
++	}))
+ }
+diff --git a/internal/server/frontend.go b/internal/server/frontend.go
+index 178a3c949..48107ff48 100644
+--- a/internal/server/frontend.go
++++ b/internal/server/frontend.go
+@@ -66,8 +66,7 @@ const frontendContentSecurityPolicy = "default-src 'self'; " +
+ 	"media-src 'self' blob: http: https:; " +
+ 	"connect-src 'self' ws: wss: http: https:; " +
+ 	"worker-src 'self' blob:; " +
+-	// sffs : lecteur Apple Music intégré (bande originale des fiches, patch 0013).
+-	"frame-src 'self' blob: https://www.youtube-nocookie.com https://embed.music.apple.com; " +
++	"frame-src 'self' blob: https://www.youtube-nocookie.com; " +
+ 	"object-src 'none'; " +
+ 	"base-uri 'self'; " +
+ 	"form-action 'self'"
+diff --git a/internal/soundtrack/apple.go b/internal/soundtrack/apple.go
+deleted file mode 100644
+index 2f626828e..000000000
+--- a/internal/soundtrack/apple.go
++++ /dev/null
+@@ -1,114 +0,0 @@
+-package soundtrack
+-
+-// Apple Music catalog through the public iTunes Search API (no key): album
+-// search, track list with 30 s previews, and the music.apple.com link.
+-
+-import (
+-	"context"
+-	"fmt"
+-	"net/url"
+-	"strconv"
+-	"strings"
+-)
+-
+-type itunesItem struct {
+-	WrapperType       string `json:"wrapperType"`
+-	CollectionID      int64  `json:"collectionId"`
+-	CollectionName    string `json:"collectionName"`
+-	ArtistName        string `json:"artistName"`
+-	ReleaseDate       string `json:"releaseDate"`
+-	TrackCount        int    `json:"trackCount"`
+-	CollectionViewURL string `json:"collectionViewUrl"`
+-	ArtworkURL100     string `json:"artworkUrl100"`
+-	TrackName         string `json:"trackName"`
+-	TrackTimeMillis   int    `json:"trackTimeMillis"`
+-	PreviewURL        string `json:"previewUrl"`
+-	TrackViewURL      string `json:"trackViewUrl"`
+-	TrackNumber       int    `json:"trackNumber"`
+-	DiscNumber        int    `json:"discNumber"`
+-}
+-
+-func (f *Finder) itunes(ctx context.Context, path string, q url.Values) ([]itunesItem, error) {
+-	q.Set("country", f.Country)
+-	var res struct {
+-		Results []itunesItem `json:"results"`
+-	}
+-	err := f.getFrom(ctx, f.ITunesBase, path+"?"+q.Encode(), &res)
+-	return res.Results, err
+-}
+-
+-// findApple is find() for the Apple Music catalog.
+-func (f *Finder) findApple(ctx context.Context, q Query) (*Album, error) {
+-	var cands []candidate
+-	items := map[int64]itunesItem{}
+-	for _, t := range q.Titles {
+-		queries := []string{t + " soundtrack", t + " original motion picture soundtrack"}
+-		if q.Season > 0 {
+-			queries = append([]string{fmt.Sprintf("%s season %d soundtrack", t, q.Season)}, queries...)
+-		}
+-		for _, qs := range queries {
+-			res, err := f.itunes(ctx, "/search", url.Values{"term": {qs}, "entity": {"album"}, "limit": {"25"}})
+-			if err != nil {
+-				return nil, err
+-			}
+-			for _, it := range res {
+-				if _, seen := items[it.CollectionID]; seen || it.CollectionID == 0 {
+-					continue
+-				}
+-				items[it.CollectionID] = it
+-				kind := "album"
+-				if it.TrackCount <= 1 || strings.HasSuffix(it.CollectionName, " - Single") {
+-					kind = "single"
+-				}
+-				a := dzAlbum{ID: it.CollectionID, Title: it.CollectionName, RecordType: kind, Artist: dzArtist{it.ArtistName}, ReleaseDate: it.ReleaseDate}
+-				if s, ok := score(a, t, q.Season); ok {
+-					cands = append(cands, candidate{score: s, album: a, matched: t})
+-				}
+-			}
+-		}
+-	}
+-	best := pickBest(cands, q.Year)
+-	if best == nil {
+-		return nil, nil
+-	}
+-	it := items[best.album.ID]
+-	year, _ := strconv.Atoi(strings.SplitN(it.ReleaseDate, "-", 2)[0])
+-	out := &Album{Title: it.CollectionName, Artist: it.ArtistName, Year: year, Link: it.CollectionViewURL,
+-		Cover: strings.Replace(it.ArtworkURL100, "100x100bb", "600x600bb", 1), Source: "Apple Music",
+-		Matched: best.matched, AppleURL: it.CollectionViewURL, AppleID: strconv.FormatInt(it.CollectionID, 10), Tracks: []Track{}}
+-	songs, err := f.itunes(ctx, "/lookup", url.Values{"id": {strconv.FormatInt(it.CollectionID, 10)}, "entity": {"song"}, "limit": {"300"}})
+-	if err == nil {
+-		for _, s := range songs {
+-			if s.WrapperType != "track" {
+-				continue
+-			}
+-			out.Tracks = append(out.Tracks, Track{Title: s.TrackName, Artist: s.ArtistName, Duration: s.TrackTimeMillis / 1000,
+-				Preview: s.PreviewURL, Link: s.TrackViewURL})
+-		}
+-	}
+-	return out, nil
+-}
+-
+-// pickBest applies the release-year check (the search result carries the
+-// date) and the minimum score.
+-func pickBest(cands []candidate, year int) *candidate {
+-	var best *candidate
+-	for i := range cands {
+-		c := &cands[i]
+-		y, _ := strconv.Atoi(strings.SplitN(c.album.ReleaseDate, "-", 2)[0])
+-		if year > 0 && y > 0 {
+-			switch d := y - year; {
+-			case d >= -1 && d <= 1:
+-				c.score += 8
+-			case d < -1:
+-				c.score -= 20
+-			default:
+-				c.score -= min(20, 2*float64(d))
+-			}
+-		}
+-		if c.score >= minScore && (best == nil || c.score > best.score) {
+-			best = c
+-		}
+-	}
+-	return best
+-}
+diff --git a/internal/soundtrack/deezerstream.go b/internal/soundtrack/deezerstream.go
+new file mode 100644
+index 000000000..974c5ff12
+--- /dev/null
++++ b/internal/soundtrack/deezerstream.go
+@@ -0,0 +1,438 @@
++package soundtrack
++
++// Lecture complète des pistes Deezer d'une bande originale avec la session
++// (ARL) du compte Deezer de l'administrateur, via le SDK OpenDeezer. Repris du
++// résolveur OpenDeezer d'Ether-Remix (internal/pse/music/opendeezer.go, GPL-3) :
++// le flux est relayé au fil de l'eau (lecture, déchiffrement, envoi), rien
++// n'est écrit sur le disque, et un simple aperçu de 30 s n'est jamais présenté
++// comme le morceau complet.
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"log/slog"
++	"net/http"
++	"net/url"
++	"os"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++
++	dz "github.com/Cycl0o0/OpenDeezer/v3/sdk/deezer"
++)
++
++var (
++	// ErrStreamUnavailable : pas de session Deezer configurée.
++	ErrStreamUnavailable = errors.New("soundtrack: aucune session Deezer (ARL) configurée")
++	// ErrPreviewOnly : Deezer ne donne qu'un aperçu de 30 s pour ce titre.
++	ErrPreviewOnly = errors.New("soundtrack: Deezer ne fournit qu'un aperçu pour ce titre")
++	errSession     = errors.New("soundtrack: session Deezer (ARL) refusée ou expirée")
++	errCDN         = errors.New("soundtrack: le CDN Deezer a refusé le flux")
++	errTruncated   = errors.New("soundtrack: flux Deezer interrompu")
++)
++
++// stripe : le chiffrement par bandes de Deezer alterne un bloc chiffré et deux
++// blocs en clair, tous de 2048 octets. Un flux reprenant à un multiple de
++// 3 blocs (6144 octets) se déchiffre avec un déchiffreur neuf.
++const stripe = 3 * 2048
++
++type dzSession interface {
++	Login() error
++	Account() dz.Account
++	PrepareStream(id string) (*dz.StreamPlan, error)
++}
++
++// DeezerStreamer lit les pistes Deezer complètes.
++type DeezerStreamer struct {
++	arl string
++	hc  *http.Client
++
++	mu      sync.Mutex
++	sess    dzSession
++	logged  bool
++	failed  error
++	retryAt time.Time
++}
++
++// NewDeezerStreamerFromEnv lit l'ARL dans le fichier SFFS_DEEZER_ARL_FILE ;
++// renvoie nil quand rien n'est configuré.
++func NewDeezerStreamerFromEnv() *DeezerStreamer {
++	path := strings.TrimSpace(os.Getenv("SFFS_DEEZER_ARL_FILE"))
++	if path == "" {
++		return nil
++	}
++	b, err := os.ReadFile(path)
++	if err != nil {
++		return nil
++	}
++	return NewDeezerStreamer(string(b))
++}
++
++// NewDeezerStreamer prépare le lecteur ; nil quand l'ARL est vide.
++func NewDeezerStreamer(arl string) *DeezerStreamer {
++	arl = strings.TrimSpace(arl)
++	if arl == "" {
++		return nil
++	}
++	tr := http.DefaultTransport.(*http.Transport).Clone()
++	tr.ResponseHeaderTimeout = 30 * time.Second
++	c := dz.New(arl)
++	// Qualité maximale autorisée : FLAC pour un compte HiFi, sinon MP3 320
++	// (Premium), sinon MP3 128 ; le SDK ne demande que les formats auxquels
++	// le compte a droit et Deezer sert le premier disponible pour la piste.
++	c.SetQuality(dz.QualityLossless)
++	return &DeezerStreamer{arl: arl, hc: &http.Client{Transport: tr}, sess: c}
++}
++
++// scrub retire l'ARL d'un message d'erreur.
++func (s *DeezerStreamer) scrub(err error) error {
++	if err == nil || !strings.Contains(err.Error(), s.arl) {
++		return err
++	}
++	return errors.New(strings.ReplaceAll(err.Error(), s.arl, "[ARL]"))
++}
++
++// call exécute une opération bloquante du SDK en respectant l'annulation.
++func call[T any](ctx context.Context, f func() (T, error)) (T, error) {
++	type res struct {
++		v   T
++		err error
++	}
++	ch := make(chan res, 1)
++	go func() { v, err := f(); ch <- res{v, err} }()
++	select {
++	case r := <-ch:
++		return r.v, r.err
++	case <-ctx.Done():
++		var zero T
++		return zero, ctx.Err()
++	}
++}
++
++func (s *DeezerStreamer) login(ctx context.Context) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.logged {
++		return nil
++	}
++	if s.failed != nil && time.Now().Before(s.retryAt) {
++		return s.failed
++	}
++	_, err := call(ctx, func() (struct{}, error) { return struct{}{}, s.sess.Login() })
++	if err != nil {
++		if ctx.Err() != nil {
++			return ctx.Err()
++		}
++		if errors.Is(err, dz.ErrARLExpired) {
++			err, s.retryAt = errSession, time.Now().Add(5*time.Minute)
++		} else {
++			err, s.retryAt = fmt.Errorf("soundtrack: connexion Deezer impossible : %w", s.scrub(err)), time.Now().Add(20*time.Second)
++		}
++		s.failed = err
++		return err
++	}
++	s.logged, s.failed = true, nil
++	a := s.sess.Account()
++	slog.InfoContext(ctx, "sffs: session Deezer ouverte pour les bandes originales", "component", "soundtrack", "offer", a.Offer, "mp3_320", a.CanHQ, "flac", a.CanHiFi)
++	return nil
++}
++
++// Stream est une piste prête à être servie (io.ReadSeeker pour http.ServeContent).
++type Stream struct {
++	*reader
++	Mime    string
++	Quality string
++}
++
++// Open prépare la lecture complète de la piste Deezer id ; seconds est sa
++// durée (0 si inconnue), pour reconnaître un aperçu déguisé.
++func (s *DeezerStreamer) Open(ctx context.Context, id int64, seconds int) (*Stream, error) {
++	if s == nil {
++		return nil, ErrStreamUnavailable
++	}
++	if id <= 0 {
++		return nil, ErrPreviewOnly
++	}
++	if err := s.login(ctx); err != nil {
++		return nil, err
++	}
++	sid := strconv.FormatInt(id, 10)
++	plan, err := call(ctx, func() (*dz.StreamPlan, error) { return s.sess.PrepareStream(sid) })
++	if err != nil {
++		if ctx.Err() != nil {
++			return nil, ctx.Err()
++		}
++		if errors.Is(err, dz.ErrARLExpired) {
++			s.mu.Lock()
++			s.logged = false
++			s.mu.Unlock()
++		}
++		return nil, fmt.Errorf("soundtrack: titre indisponible pour ce compte Deezer : %w", s.scrub(err))
++	}
++	if plan == nil || plan.CDNURL == "" || plan.Preview || !plan.Encrypted {
++		return nil, ErrPreviewOnly
++	}
++	r := &reader{s: s, ctx: ctx, id: sid, plan: plan}
++	if err := r.open(0); err != nil {
++		return nil, err
++	}
++	if r.size <= 0 || looksLikePreview(plan.Format, r.size, seconds) {
++		r.Close()
++		return nil, ErrPreviewOnly
++	}
++	mime := "audio/mpeg"
++	if strings.EqualFold(plan.Format, "FLAC") {
++		mime = "audio/flac"
++	}
++	return &Stream{reader: r, Mime: mime, Quality: dz.FormatLabel(plan.Format)}, nil
++}
++
++// looksLikePreview : un titre de plus d'une minute dont le fichier ne dépasse
++// pas ~35 s d'audio est un aperçu.
++func looksLikePreview(format string, size int64, seconds int) bool {
++	rate := map[string]int64{"MP3_64": 8000, "MP3_128": 16000, "MP3_MISC": 16000, "MP3_320": 40000}[strings.ToUpper(format)]
++	return rate > 0 && seconds > 60 && size < rate*35
++}
++
++// cdnAllowed n'accepte que le CDN Deezer en HTTPS.
++func cdnAllowed(raw string) bool {
++	u, err := url.Parse(raw)
++	if err != nil || u.Scheme != "https" {
++		return false
++	}
++	h := strings.ToLower(u.Hostname())
++	return h == "dzcdn.net" || strings.HasSuffix(h, ".dzcdn.net") || strings.HasSuffix(h, ".deezer.com")
++}
++
++// reader lit le flux Deezer à la demande (déchiffrement, reprise HTTP Range
++// et déplacement sans stockage).
++type reader struct {
++	s    *DeezerStreamer
++	ctx  context.Context
++	id   string
++	plan *dz.StreamPlan
++
++	size int64
++	pos  int64
++
++	body    io.ReadCloser
++	bodyPos int64
++	cancel  context.CancelFunc
++	dec     *dz.StripeDecryptor
++	skip    int64
++	pending []byte
++	eof     bool
++	refresh int
++	closed  bool
++}
++
++// Size est la taille du fichier audio déchiffré.
++func (r *reader) Size() int64 { return r.size }
++
++func (r *reader) closeBody() {
++	if r.cancel != nil {
++		r.cancel()
++	}
++	if r.body != nil {
++		r.body.Close()
++	}
++	r.body, r.cancel, r.dec, r.pending, r.skip, r.eof = nil, nil, nil, nil, 0, false
++}
++
++func (r *reader) open(off int64) error {
++	r.closeBody()
++	aligned := off - off%stripe
++	for {
++		if err := r.ctx.Err(); err != nil {
++			return err
++		}
++		if !cdnAllowed(r.plan.CDNURL) {
++			return errCDN
++		}
++		ctx, cancel := context.WithCancel(r.ctx)
++		req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.plan.CDNURL, nil)
++		if err != nil {
++			cancel()
++			return errCDN
++		}
++		req.Header.Set("User-Agent", "Mozilla/5.0 OpenDeezer/0.1")
++		if aligned > 0 {
++			req.Header.Set("Range", "bytes="+strconv.FormatInt(aligned, 10)+"-")
++		}
++		res, err := r.s.hc.Do(req)
++		if err != nil {
++			cancel()
++			if r.ctx.Err() != nil {
++				return r.ctx.Err()
++			}
++			return fmt.Errorf("soundtrack: CDN Deezer injoignable : %s", req.URL.Hostname())
++		}
++		switch {
++		case (res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusGone) && r.plan.Refresh != nil && r.refresh < 2:
++			// Lien signé expiré : nouvelle résolution du même titre.
++			res.Body.Close()
++			cancel()
++			r.refresh++
++			np, err := call(r.ctx, r.plan.Refresh)
++			if err != nil || np == nil || np.Preview || !np.Encrypted || np.CDNURL == "" {
++				return errCDN
++			}
++			r.plan = np
++			continue
++		case res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent:
++			res.Body.Close()
++			cancel()
++			return errCDN
++		}
++		if total := totalSize(res); total > 0 {
++			r.size = total
++		}
++		if aligned > 0 && res.StatusCode == http.StatusOK {
++			// Range ignoré : on écarte les octets avant la position.
++			if _, err := io.CopyN(io.Discard, res.Body, aligned); err != nil {
++				res.Body.Close()
++				cancel()
++				return errTruncated
++			}
++		}
++		dec, err := dz.NewStripeDecryptor(r.id)
++		if err != nil {
++			res.Body.Close()
++			cancel()
++			return errCDN
++		}
++		r.body, r.cancel, r.dec = res.Body, cancel, dec
++		r.skip, r.bodyPos = off-aligned, off
++		return nil
++	}
++}
++
++func totalSize(res *http.Response) int64 {
++	if cr := res.Header.Get("Content-Range"); cr != "" {
++		if i := strings.LastIndex(cr, "/"); i >= 0 {
++			if n, err := strconv.ParseInt(strings.TrimSpace(cr[i+1:]), 10, 64); err == nil {
++				return n
++			}
++		}
++	}
++	if res.StatusCode == http.StatusOK && res.ContentLength > 0 {
++		return res.ContentLength
++	}
++	return 0
++}
++
++func (r *reader) Read(p []byte) (int, error) {
++	if r.closed {
++		return 0, errors.New("soundtrack: flux fermé")
++	}
++	if len(p) == 0 {
++		return 0, nil
++	}
++	if r.pos >= r.size {
++		return 0, io.EOF
++	}
++	failures := 0
++	for {
++		if err := r.ctx.Err(); err != nil {
++			return 0, err
++		}
++		if r.body == nil || r.bodyPos != r.pos {
++			if err := r.open(r.pos); err != nil {
++				return 0, err
++			}
++		}
++		if len(r.pending) > 0 {
++			n := copy(p, r.pending)
++			r.pending = r.pending[n:]
++			r.pos += int64(n)
++			r.bodyPos = r.pos
++			return n, nil
++		}
++		if r.eof {
++			return 0, io.ErrUnexpectedEOF
++		}
++		buf := make([]byte, 32<<10)
++		n, err := r.body.Read(buf)
++		var out []byte
++		if n > 0 {
++			out = r.dec.Feed(buf[:n], nil)
++		}
++		if err == io.EOF {
++			// Le dernier bloc (< 2048 octets) reste dans le déchiffreur
++			// tant que Finish n'est pas appelé.
++			out = r.dec.Finish(out)
++		}
++		if len(out) > 0 {
++			if r.skip > 0 {
++				d := min(r.skip, int64(len(out)))
++				out, r.skip = out[d:], r.skip-d
++			}
++			if rest := r.size - r.pos; int64(len(out)) > rest {
++				out = out[:rest]
++			}
++			r.pending = out
++		}
++		switch {
++		case err == nil:
++		case err == io.EOF:
++			r.eof = true
++			if len(r.pending) == 0 {
++				if r.pos >= r.size {
++					return 0, io.EOF
++				}
++				return 0, io.ErrUnexpectedEOF
++			}
++		default:
++			// Coupure : ce qui est déchiffré est livré, puis reprise à la
++			// position courante.
++			if r.ctx.Err() != nil {
++				return 0, r.ctx.Err()
++			}
++			if len(r.pending) > 0 {
++				pending := r.pending
++				r.closeBody()
++				n := copy(p, pending)
++				r.pos += int64(n)
++				if n < len(pending) {
++					// Le reste sera relu depuis le CDN à la bonne position.
++					r.bodyPos = -1
++				}
++				return n, nil
++			}
++			failures++
++			if failures > 3 {
++				return 0, errTruncated
++			}
++			r.closeBody()
++			time.Sleep(time.Duration(failures) * 200 * time.Millisecond)
++		}
++	}
++}
++
++func (r *reader) Seek(offset int64, whence int) (int64, error) {
++	var n int64
++	switch whence {
++	case io.SeekStart:
++		n = offset
++	case io.SeekCurrent:
++		n = r.pos + offset
++	case io.SeekEnd:
++		n = r.size + offset
++	default:
++		return 0, errors.New("soundtrack: position invalide")
++	}
++	if n < 0 {
++		return 0, errors.New("soundtrack: position négative")
++	}
++	r.pos = n
++	return n, nil
++}
++
++func (r *reader) Close() error {
++	r.closed = true
++	r.closeBody()
++	return nil
++}
+diff --git a/internal/soundtrack/soundtrack.go b/internal/soundtrack/soundtrack.go
+index a8fd1be09..8d347e4c0 100644
+--- a/internal/soundtrack/soundtrack.go
++++ b/internal/soundtrack/soundtrack.go
+@@ -32,6 +32,9 @@ type Track struct {
+ 	Duration int    `json:"duration"`
+ 	Preview  string `json:"preview,omitempty"`
+ 	Link     string `json:"link,omitempty"`
++	// DeezerID is the Deezer track ID, for full playback with the server's
++	// Deezer session.
++	DeezerID int64 `json:"deezer_id,omitempty"`
+ }
+ 
+ // Album is the soundtrack album found for a work.
+@@ -44,10 +47,6 @@ type Album struct {
+ 	Tracks  []Track `json:"tracks"`
+ 	Source  string  `json:"source"`
+ 	Matched string  `json:"matched"` // title the album was found by
+-	// AppleURL opens the same soundtrack in Apple Music (iTunes Search API).
+-	AppleURL string `json:"apple_url,omitempty"`
+-	// AppleID is the Apple Music album ID, for the embeddable Apple Music player.
+-	AppleID string `json:"apple_id,omitempty"`
+ }
+ 
+ // Query names the work: its titles (display, original), its year (the
+@@ -72,18 +71,13 @@ type Finder struct {
+ 	mu    sync.Mutex
+ 	cache map[string]entry
+ 	sem   chan struct{}
+-	// ITunesBase is the public iTunes Search API (Apple Music catalog, no key).
+-	ITunesBase string
+-	Country    string
+ }
+ 
+ // New returns a Finder with a 24 hour cache and at most two lookups at a
+-// time. Deezer is searched first (30 s previews); Apple Music (iTunes Search
+-// API) supplies an "open in Apple Music" link, and the album itself when
+-// Deezer has no good match.
++// time, on Deezer only.
+ func New() *Finder {
+ 	return &Finder{HTTP: &http.Client{Timeout: 15 * time.Second}, Base: "https://api.deezer.com", TTL: 24 * time.Hour,
+-		cache: map[string]entry{}, sem: make(chan struct{}, 2), ITunesBase: "https://itunes.apple.com", Country: "fr"}
++		cache: map[string]entry{}, sem: make(chan struct{}, 2)}
+ }
+ 
+ func (q Query) key() string {
+@@ -119,15 +113,6 @@ func (f *Finder) Find(ctx context.Context, q Query) (*Album, error) {
+ 	defer func() { <-f.sem }()
+ 	album, err := f.find(ctx, q)
+ 	if err != nil {
+-		album = nil // Deezer unreachable: Apple Music below
+-	}
+-	if apple, aerr := f.findApple(ctx, q); aerr == nil && apple != nil {
+-		if album == nil {
+-			album = apple
+-		} else {
+-			album.AppleURL, album.AppleID = apple.Link, apple.AppleID
+-		}
+-	} else if album == nil && err != nil {
+ 		return nil, err
+ 	}
+ 	f.mu.Lock()
+@@ -185,16 +170,19 @@ type dzAlbum struct {
+ 	Artist      dzArtist `json:"artist"`
+ 	ReleaseDate string   `json:"release_date"`
+ 	Tracks      struct {
+-		Data []struct {
+-			Title    string   `json:"title"`
+-			Duration int      `json:"duration"`
+-			Preview  string   `json:"preview"`
+-			Link     string   `json:"link"`
+-			Artist   dzArtist `json:"artist"`
+-		} `json:"data"`
++		Data []dzTrack `json:"data"`
+ 	} `json:"tracks"`
+ }
+ 
++type dzTrack struct {
++	ID       int64    `json:"id"`
++	Title    string   `json:"title"`
++	Duration int      `json:"duration"`
++	Preview  string   `json:"preview"`
++	Link     string   `json:"link"`
++	Artist   dzArtist `json:"artist"`
++}
++
+ func (f *Finder) get(ctx context.Context, path string, out any) error {
+ 	return f.getFrom(ctx, f.Base, path, out)
+ }
+@@ -318,19 +306,13 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 		Link: bestAlbum.Link, Source: "Deezer", Matched: best.matched, Tracks: []Track{}}
+ 	// La fiche de l'album ne donne que les 25 premières pistes : liste complète.
+ 	var all struct {
+-		Data []struct {
+-			Title    string   `json:"title"`
+-			Duration int      `json:"duration"`
+-			Preview  string   `json:"preview"`
+-			Link     string   `json:"link"`
+-			Artist   dzArtist `json:"artist"`
+-		} `json:"data"`
++		Data []dzTrack `json:"data"`
+ 	}
+ 	if err := f.get(ctx, "/album/"+strconv.FormatInt(bestAlbum.ID, 10)+"/tracks?limit=500", &all); err == nil && len(all.Data) > len(bestAlbum.Tracks.Data) {
+ 		bestAlbum.Tracks.Data = all.Data
+ 	}
+ 	for _, t := range bestAlbum.Tracks.Data {
+-		out.Tracks = append(out.Tracks, Track{Title: t.Title, Artist: t.Artist.Name, Duration: t.Duration, Preview: t.Preview, Link: t.Link})
++		out.Tracks = append(out.Tracks, Track{Title: t.Title, Artist: t.Artist.Name, Duration: t.Duration, Preview: t.Preview, Link: t.Link, DeezerID: t.ID})
+ 	}
+ 	return out, nil
+ }
+diff --git a/internal/soundtrack/soundtrack_test.go b/internal/soundtrack/soundtrack_test.go
+index 3a4cb765f..2e3758618 100644
+--- a/internal/soundtrack/soundtrack_test.go
++++ b/internal/soundtrack/soundtrack_test.go
+@@ -26,18 +26,11 @@ func fakeDeezer(t *testing.T, albums map[string]dzAlbum, search []dzAlbum) *http
+ func TestFindPicksOfficialSoundtrackOfTheRightYear(t *testing.T) {
+ 	game := dzAlbum{ID: 1, Title: "Interstellar Prime (Original Game Soundtrack)", RecordType: "album", Artist: dzArtist{"X"}, ReleaseDate: "2020-04-02"}
+ 	film := dzAlbum{ID: 2, Title: "Interstellar (Original Motion Picture Soundtrack)", RecordType: "album", Artist: dzArtist{"Hans Zimmer"}, ReleaseDate: "2014-11-18"}
+-	film.Tracks.Data = append(film.Tracks.Data, struct {
+-		Title    string   `json:"title"`
+-		Duration int      `json:"duration"`
+-		Preview  string   `json:"preview"`
+-		Link     string   `json:"link"`
+-		Artist   dzArtist `json:"artist"`
+-	}{Title: "Cornfield Chase", Duration: 126, Artist: dzArtist{"Hans Zimmer"}})
++	film.Tracks.Data = append(film.Tracks.Data, dzTrack{ID: 77, Title: "Cornfield Chase", Duration: 126, Artist: dzArtist{"Hans Zimmer"}})
+ 	srv := fakeDeezer(t, map[string]dzAlbum{"1": game, "2": film}, []dzAlbum{game, film})
+ 	defer srv.Close()
+ 	f := New()
+ 	f.Base = srv.URL
+-	f.ITunesBase = srv.URL
+ 	a, err := f.Find(context.Background(), Query{Titles: []string{"Interstellar"}, Year: 2014})
+ 	if err != nil || a == nil || a.Artist != "Hans Zimmer" || a.Year != 2014 || len(a.Tracks) != 1 {
+ 		t.Fatalf("album = %+v, err = %v", a, err)
+@@ -50,7 +43,6 @@ func TestFindReturnsNothingRatherThanACover(t *testing.T) {
+ 	defer srv.Close()
+ 	f := New()
+ 	f.Base = srv.URL
+-	f.ITunesBase = srv.URL
+ 	if a, err := f.Find(context.Background(), Query{Titles: []string{"Intouchables", "The Intouchables"}, Year: 2011}); err != nil || a != nil {
+ 		t.Fatalf("album = %+v, err = %v", a, err)
+ 	}
+@@ -65,3 +57,20 @@ func TestSeasonMatters(t *testing.T) {
+ 		t.Fatalf("season 2 album %v should beat season 1 album %v", b, a)
+ 	}
+ }
++
++func TestDeezerStreamOnlyFromDeezerCDN(t *testing.T) {
++	for raw, want := range map[string]bool{
++		"https://e-cdns-proxy-1.dzcdn.net/mobile/1/abc": true,
++		"https://cdnt-proxy-3.dzcdn.net/media/1/abc":    true,
++		"http://e-cdns-proxy-1.dzcdn.net/x":             false,
++		"https://dzcdn.net.evil.example/x":              false,
++		"https://127.0.0.1/x":                           false,
++	} {
++		if got := cdnAllowed(raw); got != want {
++			t.Errorf("cdnAllowed(%q) = %v, want %v", raw, got, want)
++		}
++	}
++	if !looksLikePreview("MP3_320", 30*40000, 200) || looksLikePreview("MP3_320", 200*40000, 200) {
++		t.Error("looksLikePreview")
++	}
++}
+diff --git a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+index 756568748..5f545648f 100644
+--- a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
++++ b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+@@ -5,8 +5,8 @@ import { getAccessToken, getDeviceHeaders } from "@/api/client";
+ import { THEME_MUSIC_INTERRUPT_EVENT } from "@/lib/themeMusic";
+ 
+ // sffs : bande originale d'un film, d'une série ou d'une saison (album trouvé
+-// par le serveur sur Deezer, sinon dans Apple Music ; extraits de 30 s ; lien
+-// de recherche Tunefind). Textes en français : la section n'existe que sur ce
++// par le serveur sur Deezer ; morceaux entiers lus par le serveur avec sa
++// session Deezer, sinon extraits de 30 s ; lien de recherche Tunefind). Textes en français : la section n'existe que sur ce
+ // serveur.
+ 
+ interface SoundtrackTrack {
+@@ -15,6 +15,7 @@ interface SoundtrackTrack {
+   duration: number;
+   preview?: string;
+   link?: string;
++  deezer_id?: number;
+ }
+ 
+ interface SoundtrackAlbum {
+@@ -24,13 +25,12 @@ interface SoundtrackAlbum {
+   cover?: string;
+   link: string;
+   source: string;
+-  apple_url?: string;
+-  apple_id?: string;
+   tracks: SoundtrackTrack[];
+ }
+ 
+ interface SoundtrackResponse {
+   tunefind_url: string;
++  full_playback?: boolean;
+   album?: SoundtrackAlbum | null;
+ }
+ 
+@@ -76,32 +76,75 @@ export default function SoundtrackSection({ title, originalTitle, year, season }
+   });
+ 
+   const audio = useRef<HTMLAudioElement | null>(null);
+-  const [playing, setPlaying] = useState<string | null>(null);
++  // Index de la piste en cours ; full : morceau entier (sinon extrait).
++  const [playing, setPlaying] = useState<number | null>(null);
++  const [full, setFull] = useState(false);
++  const nextRef = useRef<(i: number) => void>(() => {});
+   const [expanded, setExpanded] = useState(false);
+-  const [appleOpen, setAppleOpen] = useState(false);
+ 
+   useEffect(() => () => audio.current?.pause(), []);
+ 
+   if (!data) return null;
+   const album = data.album ?? null;
+ 
+-  const toggle = (url: string) => {
++  const tracks = album?.tracks ?? [];
++  const fullURL = (t: SoundtrackTrack) => {
++    if (!data.full_playback || !t.deezer_id) return null;
++    const q = new URLSearchParams({ duration: String(t.duration) });
++    const token = getAccessToken();
++    if (token) q.set("token", token);
++    return `/api/v2/sffs/soundtrack/stream/${t.deezer_id}?${q}`;
++  };
++  const playable = (t: SoundtrackTrack) => !!(fullURL(t) || t.preview);
++
++  // start lit la piste i : morceau entier si le serveur le peut, sinon (ou
++  // en cas d'échec) l'extrait de 30 s. En fin de morceau, la piste suivante.
++  const start = (i: number, preferFull = true) => {
++    const t = tracks[i];
++    if (!t) {
++      setPlaying(null);
++      return;
++    }
+     if (!audio.current) {
+-      audio.current = new Audio();
+-      audio.current.addEventListener("ended", () => setPlaying(null));
++      const a = new Audio();
++      a.preload = "auto";
++      audio.current = a;
+     }
+-    if (playing === url) {
+-      audio.current.pause();
+-      setPlaying(null);
++    const a = audio.current;
++    const url = (preferFull && fullURL(t)) || t.preview;
++    if (!url) {
++      start(i + 1);
+       return;
+     }
++    const isFull = url !== t.preview;
++    a.onended = () => nextRef.current(i);
++    a.onerror = () => {
++      if (isFull && t.preview) start(i, false);
++      else setPlaying(null);
++    };
+     document.dispatchEvent(new Event(THEME_MUSIC_INTERRUPT_EVENT));
+-    audio.current.src = url;
+-    void audio.current.play().catch(() => setPlaying(null));
+-    setPlaying(url);
++    a.src = url;
++    void a.play().catch((e: unknown) => {
++      if (!(e instanceof DOMException && e.name === "AbortError")) setPlaying(null);
++    });
++    setPlaying(i);
++    setFull(isFull);
+   };
+-
+-  const tracks = album?.tracks ?? [];
++  nextRef.current = (i: number) => {
++    const cur = tracks[i];
++    const j = tracks.findIndex((t, k) => k > i && playable(t));
++    if (cur && fullURL(cur) && j >= 0) start(j);
++    else setPlaying(null);
++  };
++  const toggle = (i: number) => {
++    if (playing === i) {
++      audio.current?.pause();
++      setPlaying(null);
++      return;
++    }
++    start(i);
++  };
++  const canPlayAll = tracks.some((t) => !!fullURL(t));
+   const shown = expanded ? tracks : tracks.slice(0, COLLAPSED_TRACKS);
+   const link = "hover:text-foreground underline";
+ 
+@@ -137,56 +180,37 @@ export default function SoundtrackSection({ title, originalTitle, year, season }
+               <a href={album.link} target="_blank" rel="noopener noreferrer" className={link}>
+                 Écouter sur {album.source}
+               </a>
+-              {album.apple_url && album.apple_url !== album.link && (
+-                <a href={album.apple_url} target="_blank" rel="noopener noreferrer" className={link}>
+-                  Écouter sur Apple Music
+-                </a>
+-              )}
+-            </p>
+-            {album.apple_id && (
+-              <div className="mt-3">
++              {canPlayAll && (
+                 <button
+                   type="button"
+-                  onClick={() => {
+-                    audio.current?.pause();
+-                    setPlaying(null);
+-                    if (!appleOpen) document.dispatchEvent(new Event(THEME_MUSIC_INTERRUPT_EVENT));
+-                    setAppleOpen(!appleOpen);
+-                  }}
+-                  className="bg-foreground text-background rounded-md px-3 py-1.5 text-sm font-medium"
++                  onClick={() => (playing !== null ? toggle(playing) : start(tracks.findIndex((t) => !!fullURL(t))))}
++                  className={link}
+                 >
+-                  {appleOpen ? "Fermer le lecteur Apple Music" : "Écouter l'album en entier avec Apple Music"}
++                  {playing !== null ? "Arrêter la lecture" : "Écouter l'album en entier"}
+                 </button>
+-                {appleOpen && (
+-                  <>
+-                    {/* Lecteur officiel d'Apple : morceaux complets pour un abonné connecté à
+-                        Apple Music dans ce navigateur, extraits sinon. */}
+-                    <iframe
+-                      title={`Apple Music : ${album.title}`}
+-                      src={`https://embed.music.apple.com/fr/album/${album.apple_id}?app=music&theme=dark`}
+-                      allow="autoplay *; encrypted-media *; fullscreen *; clipboard-write"
+-                      sandbox="allow-forms allow-popups allow-same-origin allow-scripts allow-storage-access-by-user-activation allow-top-navigation-by-user-activation"
+-                      className="mt-3 h-[450px] w-full max-w-[660px] overflow-hidden rounded-xl border-0"
+-                    />
+-                    <p className="text-muted-foreground mt-1 text-xs">
+-                      Connecte-toi à Apple Music dans le lecteur pour écouter les morceaux en entier.
+-                    </p>
+-                  </>
+-                )}
+-              </div>
+-            )}
++              )}
++            </p>
+             <ol className="mt-3 divide-y divide-white/5">
+               {shown.map((t, i) => (
+-                <li key={`${i}-${t.title}`} className="flex items-center gap-3 py-1.5 text-sm">
++                <li
++                  key={`${i}-${t.title}`}
++                  className={`flex items-center gap-3 py-1.5 text-sm ${playing === i ? "text-primary" : ""}`}
++                >
+                   <span className="text-muted-foreground w-6 text-end tabular-nums">{i + 1}</span>
+-                  {t.preview ? (
++                  {playable(t) ? (
+                     <button
+                       type="button"
+-                      onClick={() => toggle(t.preview!)}
++                      onClick={() => toggle(i)}
+                       className="hover:bg-muted inline-flex h-7 w-7 items-center justify-center rounded-full"
+-                      aria-label={playing === t.preview ? `Pause : ${t.title}` : `Écouter un extrait : ${t.title}`}
++                      aria-label={
++                        playing === i
++                          ? `Pause : ${t.title}`
++                          : fullURL(t)
++                            ? `Écouter : ${t.title}`
++                            : `Écouter un extrait : ${t.title}`
++                      }
+                     >
+-                      {playing === t.preview ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
++                      {playing === i ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                     </button>
+                   ) : (
+                     <span className="h-7 w-7" />
+@@ -195,6 +219,7 @@ export default function SoundtrackSection({ title, originalTitle, year, season }
+                     {t.title}
+                     {t.artist && t.artist !== album.artist && <span className="text-muted-foreground"> · {t.artist}</span>}
+                   </span>
++                  {playing === i && !full && <span className="text-muted-foreground text-xs">extrait</span>}
+                   <span className="text-muted-foreground tabular-nums">{duration(t.duration)}</span>
+                 </li>
+               ))}
+-- 
+2.56.1
+
