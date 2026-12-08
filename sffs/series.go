@@ -272,13 +272,32 @@ func loadSeries(ctx context.Context, cfg config) ([]*show, error) {
 		log.Printf("séries : %d releases rattachées à la série homonyme de leur année", n)
 	}
 
+	// Construction en parallèle (décodage JSON de chaque torrent : l'essentiel du temps de
+	// chargement), puis tri du résultat dans l'ordre des séries, comme avant.
+	built := make([]*show, len(ids))
+	next := make(chan int)
+	var bw sync.WaitGroup
+	for w := 0; w < loadWorkers(); w++ {
+		bw.Add(1)
+		go func() {
+			defer bw.Done()
+			for i := range next {
+				id := ids[i]
+				if info := infos[id]; info != nil && !info.Missing && info.Name != "" {
+					built[i] = buildShow(cfg, id, info, byShow[id], alko[id], nzbs[id])
+				}
+			}
+		}()
+	}
+	for i := range ids {
+		next <- i
+	}
+	close(next)
+	bw.Wait()
+
 	var out []*show
-	for _, id := range ids {
-		info := infos[id]
-		if info == nil || info.Missing || info.Name == "" {
-			continue
-		}
-		sh := buildShow(cfg, id, info, byShow[id], alko[id], nzbs[id])
+	for i, id := range ids {
+		sh := built[i]
 		if sh != nil && !gate.allow(true, id, len(alko[id]) > 0, sh.dirName) {
 			continue // catalogue Alkodiques : masqué tant qu'il n'est pas débloqué (gate.go)
 		}

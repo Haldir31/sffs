@@ -30,6 +30,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"runtime/debug"
 	"sort"
 	"strconv"
@@ -251,6 +252,9 @@ type torrentFile struct {
 
 var videoExt = map[string]bool{".mkv": true, ".mp4": true, ".m4v": true, ".avi": true, ".ts": true, ".m2ts": true, ".mov": true, ".wmv": true, ".webm": true, ".mpg": true}
 
+// loadWorkers : goroutines du chargement du catalogue (une par cœur accordé à Go).
+func loadWorkers() int { return max(1, runtime.GOMAXPROCS(0)) }
+
 func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 	conn, err := pgx.Connect(ctx, cfg.dsn)
 	if err != nil {
@@ -279,100 +283,138 @@ func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 	titles := map[int64]map[string]int{}
 	imdbs := map[int64]map[string]int{}
 	seen := map[string]bool{}
+	// 1. Lecture des lignes (sans doublon de torrent), 2. décodage en parallèle (JSON de chaque
+	// torrent : l'essentiel du temps de chargement), 3. regroupement dans l'ordre de lecture.
+	type movieRow struct {
+		id, raw, hash, fileName, files, privacy, indexer, parsed, imdb string
+		size, created, tmdb                                            int64
+		fidx                                                           *int
+		langs                                                          []string
+		seeders                                                        int32
+		available                                                      bool
+	}
+	type movieRes struct {
+		v        *version
+		titleKey string
+	}
+	var mrows []movieRow
 	for rows.Next() {
 		var (
-			id, raw, hash, fileName, files, privacy, indexer, parsed string
-			size, created, tmdb                                      int64
-			fileIndex                                                *int32
-			langs                                                    []string
-			seeders                                                  int32
-			available                                                bool
-			imdb                                                     string
+			r         movieRow
+			fileIndex *int32
 		)
-		if err := rows.Scan(&id, &raw, &size, &hash, &fileName, &fileIndex, &files, &privacy, &indexer, &langs, &parsed, &created, &tmdb, &seeders, &available, &imdb); err != nil {
+		if err := rows.Scan(&r.id, &r.raw, &r.size, &r.hash, &r.fileName, &fileIndex, &r.files, &r.privacy, &r.indexer, &r.langs, &r.parsed, &r.created, &r.tmdb, &r.seeders, &r.available, &r.imdb); err != nil {
 			return nil, err
 		}
-		var fidx *int
 		if fileIndex != nil {
 			v := int(*fileIndex)
-			fidx = &v
+			r.fidx = &v
 		}
-		key := hash + "|" + fmt.Sprint(fidx)
-		if fidx == nil {
-			key = hash + "|-"
+		key := r.hash + "|" + fmt.Sprint(r.fidx)
+		if r.fidx == nil {
+			key = r.hash + "|-"
 		}
 		if seen[key] {
 			continue // même torrent proposé par plusieurs indexeurs
 		}
 		seen[key] = true
-
-		var pd parsedData
-		_ = json.Unmarshal([]byte(parsed), &pd)
-		if unplayable(raw, pd.Quality) || excludedByChoice(cfg, raw, pd.Quality) {
-			continue // CAM, TS, screener…
-		}
-
-		// Fichier réellement lu dans le torrent : taille et nom.
-		var tfiles []torrentFile
-		_ = json.Unmarshal([]byte(files), &tfiles)
-		fsize := size
-		if fidx != nil && *fidx >= 0 && *fidx < len(tfiles) {
-			fsize, fileName = tfiles[*fidx].SizeBytes, path.Base(tfiles[*fidx].Path)
-		} else if len(tfiles) == 1 {
-			fsize, fileName = tfiles[0].SizeBytes, path.Base(tfiles[0].Path)
-		}
-		if fsize <= 0 {
-			fsize = size
-		}
-
-		m := byID[tmdb]
-		if m == nil {
-			m = &movie{tmdb: tmdb}
-			byID[tmdb] = m
-			titles[tmdb] = map[string]int{}
-			imdbs[tmdb] = map[string]int{}
-		}
-		if strings.HasPrefix(imdb, "tt") {
-			imdbs[tmdb][imdb]++
-		}
-		if pd.ParsedTitle != "" {
-			titles[tmdb][fmt.Sprintf("%s\x00%d", pd.ParsedTitle, pd.Year)]++
-		}
-		v := &version{
-			id:        id,
-			size:      uint64(fsize),
-			mtime:     time.Unix(created, 0),
-			infoHash:  hash,
-			fileIndex: fidx,
-			privacy:   privacy,
-			mediaType: "movie",
-			sizeExact: true,
-			bucket:    bucketOf(pd.Resolution, raw),
-			langScore: langScore(cfg.langs, raw, langs, pd.Languages),
-			available: available,
-			seeders:   int(seeders),
-			year:      pd.Year,
-			remux:     isRemux(raw, pd.Quality),
-			releaseKey: strings.ToLower(strings.Join(strings.Fields(strings.Map(func(r rune) rune {
-				if r == '.' || r == '_' || r == '-' {
-					return ' '
-				}
-				return r
-			}, raw)), " ")) + fmt.Sprintf("|%d", fsize/(100<<20)),
-		}
-		base := fileName
-		if base == "" {
-			base = raw
-		}
-		v.name = versionFileName(base, hash)
-		pi := probeFrom(pd, langs, path.Ext(v.name), raw, hash, indexer)
-		v.probeJSON, _ = json.Marshal(pi)
-		m.versions = append(m.versions, v)
+		mrows = append(mrows, r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	rows.Close()
+
+	res := make([]movieRes, len(mrows))
+	next := make(chan int, 1024)
+	var mw sync.WaitGroup
+	for w := 0; w < loadWorkers(); w++ {
+		mw.Add(1)
+		go func() {
+			defer mw.Done()
+			for i := range next {
+				r := &mrows[i]
+				var pd parsedData
+				_ = json.Unmarshal([]byte(r.parsed), &pd)
+				if unplayable(r.raw, pd.Quality) || excludedByChoice(cfg, r.raw, pd.Quality) {
+					continue // CAM, TS, screener…
+				}
+				// Fichier réellement lu dans le torrent : taille et nom.
+				var tfiles []torrentFile
+				_ = json.Unmarshal([]byte(r.files), &tfiles)
+				fsize, fileName := r.size, r.fileName
+				if r.fidx != nil && *r.fidx >= 0 && *r.fidx < len(tfiles) {
+					fsize, fileName = tfiles[*r.fidx].SizeBytes, path.Base(tfiles[*r.fidx].Path)
+				} else if len(tfiles) == 1 {
+					fsize, fileName = tfiles[0].SizeBytes, path.Base(tfiles[0].Path)
+				}
+				if fsize <= 0 {
+					fsize = r.size
+				}
+				raw := r.raw
+				v := &version{
+					id:        r.id,
+					size:      uint64(fsize),
+					mtime:     time.Unix(r.created, 0),
+					infoHash:  r.hash,
+					fileIndex: r.fidx,
+					privacy:   r.privacy,
+					mediaType: "movie",
+					sizeExact: true,
+					bucket:    bucketOf(pd.Resolution, raw),
+					langScore: langScore(cfg.langs, raw, r.langs, pd.Languages),
+					available: r.available,
+					seeders:   int(r.seeders),
+					year:      pd.Year,
+					remux:     isRemux(raw, pd.Quality),
+					releaseKey: strings.ToLower(strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+						if r == '.' || r == '_' || r == '-' {
+							return ' '
+						}
+						return r
+					}, raw)), " ")) + fmt.Sprintf("|%d", fsize/(100<<20)),
+				}
+				base := fileName
+				if base == "" {
+					base = raw
+				}
+				v.name = versionFileName(base, r.hash)
+				pi := probeFrom(pd, r.langs, path.Ext(v.name), raw, r.hash, r.indexer)
+				v.probeJSON, _ = json.Marshal(pi)
+				res[i].v = v
+				if pd.ParsedTitle != "" {
+					res[i].titleKey = fmt.Sprintf("%s\x00%d", pd.ParsedTitle, pd.Year)
+				}
+			}
+		}()
+	}
+	for i := range mrows {
+		next <- i
+	}
+	close(next)
+	mw.Wait()
+
+	for i := range mrows {
+		r, v := &mrows[i], res[i].v
+		if v == nil {
+			continue
+		}
+		m := byID[r.tmdb]
+		if m == nil {
+			m = &movie{tmdb: r.tmdb}
+			byID[r.tmdb] = m
+			titles[r.tmdb] = map[string]int{}
+			imdbs[r.tmdb] = map[string]int{}
+		}
+		if strings.HasPrefix(r.imdb, "tt") {
+			imdbs[r.tmdb][r.imdb]++
+		}
+		if res[i].titleKey != "" {
+			titles[r.tmdb][res[i].titleKey]++
+		}
+		m.versions = append(m.versions, v)
+	}
+	mrows, res = nil, nil
 	// Fichiers des Alkodiques des films déjà connus (sauf ceux qu'un torrent donne déjà).
 	ids := cfg.tmdb
 	alko, err := loadAlko(ctx, conn, "movie", ids)
