@@ -1,4 +1,4 @@
-From 5738663437665020a7a9835e260f4f258a21c49e Mon Sep 17 00:00:00 2001
+From beb371a4118d0d1ccb1838aec5c6bb62b37ded17 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 05:13:52 +0000
 Subject: [PATCH 07/13] =?UTF-8?q?sffs=20:=20d=C3=A9bit=20estim=C3=A9=20pou?=
@@ -19,10 +19,10 @@ entrée omise si l'estimation est impossible.
  2 files changed, 28 insertions(+), 4 deletions(-)
 
 diff --git a/internal/api/handlers/playback_v3.go b/internal/api/handlers/playback_v3.go
-index b0515a990..155b3ab26 100644
+index 2f59a55fd..a0cd95669 100644
 --- a/internal/api/handlers/playback_v3.go
 +++ b/internal/api/handlers/playback_v3.go
-@@ -7496,9 +7496,10 @@ func (h *PlaybackHandler) lowerVersionV3(ctx context.Context, req playback.Start
+@@ -7707,9 +7707,10 @@ func (h *PlaybackHandler) lowerVersionV3(ctx context.Context, req playback.Start
  			// Candidates are ordered non-4K first; the rest are 4K too.
  			return nil
  		}
@@ -35,7 +35,7 @@ index b0515a990..155b3ab26 100644
  		}
  	}
  	return nil
-@@ -7512,7 +7513,28 @@ func lowerVersionForFileV3(lower *playback.LowerVersionV3, file *models.MediaFil
+@@ -7723,7 +7724,28 @@ func lowerVersionForFileV3(lower *playback.LowerVersionV3, file *models.MediaFil
  	if lower == nil || file == nil || playback.Is4KMediaFileV3(file) {
  		return lower
  	}

@@ -1,4 +1,4 @@
-From 6d43b29a7c9a3f7f49da8faf77238e1ecf9307dd Mon Sep 17 00:00:00 2001
+From 50eb872834e0894b90d18ce9fcf941fb423a1458 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 05:55:48 +0000
 Subject: [PATCH 12/13] =?UTF-8?q?sffs=20:=20une=20recherche=20du=20catalog?=
@@ -21,7 +21,7 @@ correspondent, qui apparaissent après leur scan. La frappe est regroupée
  create mode 100644 internal/sfvirtual/search_test.go
 
 diff --git a/internal/apiv2/catalog_items.go b/internal/apiv2/catalog_items.go
-index 320676a83..0befea416 100644
+index 236a872e7..105295509 100644
 --- a/internal/apiv2/catalog_items.go
 +++ b/internal/apiv2/catalog_items.go
 @@ -19,6 +19,7 @@ import (
@@ -32,7 +32,7 @@ index 320676a83..0befea416 100644
  	"github.com/Silo-Server/silo-server/internal/themesongs"
  )
  
-@@ -1000,6 +1001,9 @@ func (reg *Registry) listCatalogItems(ctx context.Context, cursors *Cursors, in
+@@ -1011,6 +1012,9 @@ func (reg *Registry) listCatalogItems(ctx context.Context, cursors *Cursors, in
  		return nil, p
  	}
  	security := strconv.Itoa(claimsFrom(ctx).UserID) + "/" + viewer.ProfileID + "/" + viewerScopeDigest(ctx)

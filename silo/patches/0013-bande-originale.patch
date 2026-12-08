@@ -1,4 +1,4 @@
-From e1f2f0747fa12441e68987d172b6f26f34b41dc2 Mon Sep 17 00:00:00 2001
+From 906f72ac02c5e00612f86bd3a0d91cf63dcaca69 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 20:23:43 +0000
 Subject: [PATCH 13/13] sffs : bande originale dans les fiches (Deezer, Apple
@@ -44,10 +44,10 @@ Claude-Session: https://claude.ai/code/session_01QiNjz8ENRovRK1ZntjpaNw
  create mode 100644 web/src/pages/ItemDetail/components/SoundtrackSection.tsx
 
 diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
-index 60b09afd8..567bd49e0 100644
+index 9596e0ea9..f38b44472 100644
 --- a/contracts/api/v2/openapi.json
 +++ b/contracts/api/v2/openapi.json
-@@ -60735,6 +60735,96 @@
+@@ -61627,6 +61627,96 @@
          ],
          "type": "object"
        },
@@ -144,7 +144,7 @@ index 60b09afd8..567bd49e0 100644
        "Shuffle": {
          "additionalProperties": false,
          "properties": {
-@@ -250084,6 +250174,152 @@
+@@ -258486,6 +258576,152 @@
          "x-silo-service-backed": true
        }
      },
@@ -298,12 +298,12 @@ index 60b09afd8..567bd49e0 100644
        "post": {
          "operationId": "createShuffle",
 diff --git a/internal/apiv2/document.go b/internal/apiv2/document.go
-index d1b13cecb..4da6143bc 100644
+index c2fc14d2a..2e6179286 100644
 --- a/internal/apiv2/document.go
 +++ b/internal/apiv2/document.go
-@@ -623,6 +623,7 @@ func registerAll(reg *Registry) {
- 	registerLibraryViews(reg)
+@@ -624,6 +624,7 @@ func registerAll(reg *Registry) {
  	registerPersonalCollections(reg)
+ 	registerAdminProfileCollections(reg)
  	registerAdminCollections(reg)
 +	registerSffsSoundtrack(reg) // sffs : bande originale (sffs_soundtrack.go)
  	registerAdminSections(reg)
@@ -949,7 +949,7 @@ index 000000000..3a4cb765f
 +	}
 +}
 diff --git a/web/src/pages/ItemDetail/EpisodeContent.tsx b/web/src/pages/ItemDetail/EpisodeContent.tsx
-index 2a714b6c1..b76bdf1ee 100644
+index 5e905bd27..afc22ddbf 100644
 --- a/web/src/pages/ItemDetail/EpisodeContent.tsx
 +++ b/web/src/pages/ItemDetail/EpisodeContent.tsx
 @@ -1,3 +1,4 @@
@@ -957,7 +957,7 @@ index 2a714b6c1..b76bdf1ee 100644
  import { useCallback, useMemo, useState } from "react";
  import { episodeAirDateLabel, episodeSubtitle } from "@/lib/episodeCardLabels";
  import { useLocation, useNavigate } from "react-router";
-@@ -488,6 +489,15 @@ export default function EpisodeContent({
+@@ -547,6 +548,15 @@ export default function EpisodeContent({
          )}
  
          {item.crew && item.crew.length > 0 && <CrewList crew={item.crew} />}
@@ -996,7 +996,7 @@ index d8029127e..2a91fd437 100644
  
        <ItemCollectionsRow contentId={item.content_id} libraryId={libraryId} />
 diff --git a/web/src/pages/ItemDetail/SeriesContent.tsx b/web/src/pages/ItemDetail/SeriesContent.tsx
-index 074f3a597..839e88c22 100644
+index 839a06b1e..5ddc928de 100644
 --- a/web/src/pages/ItemDetail/SeriesContent.tsx
 +++ b/web/src/pages/ItemDetail/SeriesContent.tsx
 @@ -32,6 +32,7 @@ import SeasonEpisodeGrid from "./components/SeasonEpisodeGrid";
@@ -1007,7 +1007,7 @@ index 074f3a597..839e88c22 100644
  import ExtrasSection from "./components/ExtrasSection";
  import ScoreRow from "./components/ScoreRow";
  import HeroCrewLine from "./components/HeroCrewLine";
-@@ -358,6 +359,9 @@ export default function SeriesContent({
+@@ -362,6 +363,9 @@ export default function SeriesContent({
  
        {item.videos && item.videos.length > 0 && <TrailersSection videos={item.videos} />}
  
