@@ -268,6 +268,10 @@ func loadSeries(ctx context.Context, cfg config) ([]*show, error) {
 	wg.Wait()
 	tm.save()
 
+	if n := fixShowYears(infos, byShow, alko); n > 0 {
+		log.Printf("séries : %d releases rattachées à la série homonyme de leur année", n)
+	}
+
 	var out []*show
 	for _, id := range ids {
 		info := infos[id]
@@ -506,4 +510,91 @@ func coverOf(r seriesRow, pd seriesParsed, info *tvInfo) []coverage {
 		}
 	}
 	return out
+}
+
+// ---------------------------------------------------------------- séries homonymes
+
+var (
+	releaseYearRe = regexp.MustCompile(`(?:^|[^0-9a-z])((?:19|20)[0-9]{2})(?:[^0-9a-z]|$)`)
+	releaseDateRe = regexp.MustCompile(`(?:19|20)[0-9]{2}[.\-_ ][01][0-9][.\-_ ][0-3][0-9]`)
+)
+
+// releaseYear : année portée par le nom d'une release (« Titre.2026.S01… »), 0 sans année ou si
+// elle n'apparaît que dans une date de diffusion (émissions quotidiennes).
+func releaseYear(name string) int {
+	name = releaseDateRe.ReplaceAllString(strings.ToLower(name), " ")
+	m := releaseYearRe.FindStringSubmatch(name)
+	if m == nil {
+		return 0
+	}
+	y, _ := strconv.Atoi(m[1])
+	return y
+}
+
+// fixShowYears : StreamFusion rattache parfois les releases d'une série récente à une série
+// homonyme plus ancienne (« La Petite Maison dans la prairie » 2026 rangée sous celle de 1974).
+// Une release dont le nom porte une autre année que sa série passe à la série du même nom qui
+// commence cette année-là, si elle existe. Renvoie le nombre de releases déplacées.
+func fixShowYears(infos map[int64]*tvInfo, byShow map[int64][]seriesRow, alko map[int64][]alkoRow) int {
+	byName := map[string][]int64{}
+	for id, info := range infos {
+		if info != nil && !info.Missing && info.Name != "" && info.Year > 0 {
+			k := strings.ToLower(cleanName(info.Name))
+			byName[k] = append(byName[k], id)
+		}
+	}
+	// sibling : la série homonyme de id qui commence l'année y (0 si aucune, ou plusieurs).
+	sibling := func(id int64, y int) int64 {
+		info := infos[id]
+		if y == 0 || info == nil || info.Year == 0 || y == info.Year {
+			return 0
+		}
+		var found int64
+		for _, o := range byName[strings.ToLower(cleanName(info.Name))] {
+			if o != id && infos[o].Year == y {
+				if found != 0 {
+					return 0 // deux séries de ce nom cette année-là : on ne choisit pas
+				}
+				found = o
+			}
+		}
+		return found
+	}
+	moved := 0
+	ids := make([]int64, 0, len(byName))
+	for _, list := range byName {
+		if len(list) > 1 {
+			ids = append(ids, list...)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		if rows := byShow[id]; len(rows) > 0 {
+			keep := rows[:0:0]
+			for _, r := range rows {
+				if o := sibling(id, releaseYear(r.raw)); o != 0 {
+					r.tmdb = o
+					byShow[o] = append(byShow[o], r)
+					moved++
+					continue
+				}
+				keep = append(keep, r)
+			}
+			byShow[id] = keep
+		}
+		if rows := alko[id]; len(rows) > 0 {
+			keep := rows[:0:0]
+			for _, r := range rows {
+				if o := sibling(id, releaseYear(r.filename)); o != 0 {
+					r.tmdb = o
+					alko[o] = append(alko[o], r)
+					moved++
+					continue
+				}
+				keep = append(keep, r)
+			}
+			alko[id] = keep
+		}
+	}
+	return moved
 }
