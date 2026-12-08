@@ -1,0 +1,613 @@
+From a093b97da1645e4b7bf60c0b3340f1419c43b956 Mon Sep 17 00:00:00 2001
+From: haldir <haldir@localhost>
+Date: Tue, 8 Dec 2026 07:37:14 +0000
+Subject: [PATCH] sffs : lecteur persistant des bandes originales
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Une seule balise <audio> pour toute l'application (SoundtrackPlayerProvider,
+monté dans AppShell) : la bande originale continue de jouer d'une page à
+l'autre. Une barre en bas de l'écran, placée comme celle des livres audio,
+la contrôle : pochette, piste et album, barre de progression, piste
+précédente, lecture/pause, piste suivante, volume (gardé), lien vers
+l'album sur Deezer et fermeture. Les touches multimédia et l'écran
+verrouillé passent par Media Session. Une vidéo ou un livre audio qui
+démarre met la bande originale en pause. La hauteur de la barre entre dans
+--playback-bar-clearance et le bas des pages s'écarte pour elle.
+
+La section « Bande originale » des fiches remet sa file (l'album et ses
+pistes) à ce lecteur et montre la piste en cours.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
+---
+ web/src/App.tsx                               |   4 +
+ web/src/app.css                               |   2 +-
+ web/src/components/Layout.tsx                 |   4 +-
+ .../components/SoundtrackSection.tsx          |  95 ++---
+ web/src/pages/ItemDetail/detailLayout.css     |   2 +-
+ web/src/soundtrack/SoundtrackPlayer.tsx       | 366 ++++++++++++++++++
+ 6 files changed, 407 insertions(+), 66 deletions(-)
+ create mode 100644 web/src/soundtrack/SoundtrackPlayer.tsx
+
+diff --git a/web/src/App.tsx b/web/src/App.tsx
+index 00a6663b1..7d7463049 100644
+--- a/web/src/App.tsx
++++ b/web/src/App.tsx
+@@ -58,6 +58,7 @@ import {
+   WatchPlaybackProvider,
+ } from "@/playback/WatchPlaybackChrome";
+ import { AudiobookPlaybackProvider } from "@/pages/audiobooks/player/audiobookPlaybackContext";
++import { SoundtrackPlayerProvider } from "@/soundtrack/SoundtrackPlayer";
+ import {
+   buildLegacyBrowseCatalogHref,
+   buildPersonalCatalogHref,
+@@ -1041,6 +1042,8 @@ function AppShell() {
+                 <DateTimeFormatProvider>
+                   <WatchPlaybackProvider>
+                     <AudiobookPlaybackProvider>
++                      {/* sffs : lecteur persistant des bandes originales */}
++                      <SoundtrackPlayerProvider>
+                       <RealtimeEventsProvider>
+                         <PlaybackCapabilityPrewarmer />
+                         <RouteChunkPrewarmer />
+@@ -1060,6 +1063,7 @@ function AppShell() {
+                         <WatchPlaybackBar />
+                         <Toaster />
+                       </RealtimeEventsProvider>
++                      </SoundtrackPlayerProvider>
+                     </AudiobookPlaybackProvider>
+                   </WatchPlaybackProvider>
+                 </DateTimeFormatProvider>
+diff --git a/web/src/app.css b/web/src/app.css
+index 8f57587d9..ee77a7e53 100644
+--- a/web/src/app.css
++++ b/web/src/app.css
+@@ -2685,7 +2685,7 @@ html[data-navigation-direction]::view-transition-new(main-content) {
+        bar shows. useRootHeightProperty measures each bar, bottom inset
+        included, on the root while it shows. The audiobook bar's height stays
+        while Now Listening covers it, until playback ends. */
+-    --playback-bar-clearance: max(var(--watch-bar-height, 0px), var(--audiobook-bar-height, 0px));
++    --playback-bar-clearance: max(var(--watch-bar-height, 0px), var(--audiobook-bar-height, 0px), var(--soundtrack-bar-height, 0px));
+     /* The impersonation banner pins to the top of the viewport above every
+        route, and ImpersonationBanner measures its height here while it shows.
+        Anything else pinned near the top of the viewport (the phone headers,
+diff --git a/web/src/components/Layout.tsx b/web/src/components/Layout.tsx
+index 1b5c17054..ec534b31d 100644
+--- a/web/src/components/Layout.tsx
++++ b/web/src/components/Layout.tsx
+@@ -33,6 +33,7 @@ import { prefetchCatalog } from "@/pages/catalogRoute";
+ import type { ReactNode, TransitionEvent as ReactTransitionEvent } from "react";
+ import { useWatchPlaybackController } from "@/playback/watchPlaybackContext";
+ import { useAudiobookPlaybackController } from "@/pages/audiobooks/player/audiobookPlaybackContext";
++import { useSoundtrackBarVisible } from "@/soundtrack/SoundtrackPlayer";
+ import { useImmediateSidebarCollapse } from "@/hooks/useImmediateSidebarCollapse";
+ import { prefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
+ import SidebarItemNavigationProvider from "@/components/SidebarItemNavigationProvider";
+@@ -116,7 +117,8 @@ export default function Layout({ children }: LayoutProps) {
+   const showAdminActivity = useIsActingAdmin() && criticalContentLoaded;
+   const { isBackgroundBarVisible } = useWatchPlaybackController();
+   const audiobookPlayback = useAudiobookPlaybackController();
+-  const hasBackgroundBar = isBackgroundBarVisible || audiobookPlayback?.isBackgroundBarVisible;
++  const soundtrackBar = useSoundtrackBarVisible();
++  const hasBackgroundBar = isBackgroundBarVisible || audiobookPlayback?.isBackgroundBarVisible || soundtrackBar;
+ 
+   const isHomePath = location.pathname === "/";
+   // Only Home marks its own first content; every other page releases the
+diff --git a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+index feca54e8b..d60fd0507 100644
+--- a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
++++ b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+@@ -1,8 +1,8 @@
+-import { useEffect, useRef, useState } from "react";
++import { useState } from "react";
+ import { useQuery } from "@tanstack/react-query";
+ import { ExternalLink, Flame, Music, Pause, Play } from "lucide-react";
+ import { getAccessToken, getDeviceHeaders } from "@/api/client";
+-import { THEME_MUSIC_INTERRUPT_EVENT } from "@/lib/themeMusic";
++import { useSoundtrackPlayer, type SoundtrackQueueAlbum } from "@/soundtrack/SoundtrackPlayer";
+ 
+ // sffs : bande originale d'un film, d'une série ou d'une saison (album trouvé
+ // par le serveur sur Deezer ; morceaux entiers lus par le serveur avec sa
+@@ -100,74 +100,43 @@ export default function SoundtrackSection({ title, originalTitle, year, season,
+     retry: false,
+   });
+ 
+-  const audio = useRef<HTMLAudioElement | null>(null);
+-  // Index de la piste en cours ; full : morceau entier (sinon extrait).
+-  const [playing, setPlaying] = useState<number | null>(null);
+-  const [full, setFull] = useState(false);
+-  const nextRef = useRef<(i: number) => void>(() => {});
++  const player = useSoundtrackPlayer();
+   const [expanded, setExpanded] = useState(false);
+ 
+-  useEffect(() => () => audio.current?.pause(), []);
+-
+   if (!data) return null;
+   const album = data.album ?? null;
+ 
+   const tracks = album?.tracks ?? [];
+-  const fullURL = (t: SoundtrackTrack) => {
+-    if (!data.full_playback || !t.deezer_id) return null;
+-    const q = new URLSearchParams({ duration: String(t.duration) });
+-    const token = getAccessToken();
+-    if (token) q.set("token", token);
+-    return `/api/v2/sffs/soundtrack/stream/${t.deezer_id}?${q}`;
+-  };
+-  const playable = (t: SoundtrackTrack) => !!(fullURL(t) || t.preview);
+-
+-  // start lit la piste i : morceau entier si le serveur le peut, sinon (ou
+-  // en cas d'échec) l'extrait de 30 s. En fin de morceau, la piste suivante.
+-  const start = (i: number, preferFull = true) => {
+-    const t = tracks[i];
+-    if (!t) {
+-      setPlaying(null);
+-      return;
+-    }
+-    if (!audio.current) {
+-      const a = new Audio();
+-      a.preload = "auto";
+-      audio.current = a;
+-    }
+-    const a = audio.current;
+-    const url = (preferFull && fullURL(t)) || t.preview;
+-    if (!url) {
+-      start(i + 1);
+-      return;
+-    }
+-    const isFull = url !== t.preview;
+-    a.onended = () => nextRef.current(i);
+-    a.onerror = () => {
+-      if (isFull && t.preview) start(i, false);
+-      else setPlaying(null);
+-    };
+-    document.dispatchEvent(new Event(THEME_MUSIC_INTERRUPT_EVENT));
+-    a.src = url;
+-    void a.play().catch((e: unknown) => {
+-      if (!(e instanceof DOMException && e.name === "AbortError")) setPlaying(null);
+-    });
+-    setPlaying(i);
+-    setFull(isFull);
+-  };
+-  nextRef.current = (i: number) => {
+-    const cur = tracks[i];
+-    const j = tracks.findIndex((t, k) => k > i && playable(t));
+-    if (cur && fullURL(cur) && j >= 0) start(j);
+-    else setPlaying(null);
++  const fullURL = (t: SoundtrackTrack) => data.full_playback === true && !!t.deezer_id;
++  const playable = (t: SoundtrackTrack) => fullURL(t) || !!t.preview;
++  // La file du lecteur persistant : l'album et ses pistes.
++  const queue: SoundtrackQueueAlbum | null = album
++    ? {
++        key: album.link || album.title,
++        title: album.title,
++        artist: album.artist,
++        cover: album.cover,
++        link: album.link,
++        fullPlayback: data.full_playback === true,
++        tracks: album.tracks.map((t) => ({
++          title: t.title,
++          artist: t.artist,
++          duration: t.duration,
++          preview: t.preview,
++          deezerId: t.deezer_id,
++        })),
++      }
++    : null;
++  const thisAlbum = !!queue && player.album?.key === queue.key;
++  // Index de la piste en cours de lecture dans cet album, sinon null.
++  const playing = thisAlbum && player.playing ? player.index : null;
++  const full = !player.preview;
++  const start = (i: number) => {
++    if (queue) player.play(queue, i);
+   };
+   const toggle = (i: number) => {
+-    if (playing === i) {
+-      audio.current?.pause();
+-      setPlaying(null);
+-      return;
+-    }
+-    start(i);
++    if (playing === i) player.togglePlay();
++    else start(i);
+   };
+   const canPlayAll = tracks.some((t) => !!fullURL(t));
+   // Les morceaux les plus écoutés de l'album sur Deezer : les 3 premiers
+@@ -218,7 +187,7 @@ export default function SoundtrackSection({ title, originalTitle, year, season,
+                   onClick={() => (playing !== null ? toggle(playing) : start(tracks.findIndex((t) => !!fullURL(t))))}
+                   className={link}
+                 >
+-                  {playing !== null ? "Arrêter la lecture" : "Écouter l'album en entier"}
++                  {playing !== null ? "Mettre en pause" : "Écouter l'album en entier"}
+                 </button>
+               )}
+             </p>
+diff --git a/web/src/pages/ItemDetail/detailLayout.css b/web/src/pages/ItemDetail/detailLayout.css
+index c1c294d1c..1161b3b20 100644
+--- a/web/src/pages/ItemDetail/detailLayout.css
++++ b/web/src/pages/ItemDetail/detailLayout.css
+@@ -7,7 +7,7 @@
+      independently instead of growing the hero and displacing the episode rail.
+      Layout measures the shell header, including text-size customization. */
+   .episode-detail-viewport {
+-    --detail-player-height: max(var(--watch-bar-height, 0px), var(--audiobook-bar-height, 0px));
++    --detail-player-height: max(var(--watch-bar-height, 0px), var(--audiobook-bar-height, 0px), var(--soundtrack-bar-height, 0px));
+     height: calc(
+       100dvh - var(--detail-header-height, calc(4.75rem + 2px)) - var(--detail-player-height)
+     );
+diff --git a/web/src/soundtrack/SoundtrackPlayer.tsx b/web/src/soundtrack/SoundtrackPlayer.tsx
+new file mode 100644
+index 000000000..bcb5c9c93
+--- /dev/null
++++ b/web/src/soundtrack/SoundtrackPlayer.tsx
+@@ -0,0 +1,366 @@
++import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
++import { ExternalLink, Pause, Play, SkipBack, SkipForward, X } from "lucide-react";
++import { getAccessToken } from "@/api/client";
++import { useRootHeightProperty } from "@/hooks/useRootHeightProperty";
++import { THEME_MUSIC_INTERRUPT_EVENT } from "@/lib/themeMusic";
++import { CircleButton } from "@/player/components/CircleButton";
++import { SeekBar } from "@/player/components/SeekBar";
++import { VolumeControl } from "@/player/components/VolumeControl";
++import { formatTime } from "@/player/utils/formatTime";
++
++// sffs : lecteur des bandes originales (pistes Deezer lues en entier par le
++// serveur, sinon extraits de 30 s). Une seule balise <audio> pour toute
++// l'application : la lecture continue d'une page à l'autre, et une barre en
++// bas de l'écran la contrôle. Textes en français : n'existe que sur ce serveur.
++
++export interface SoundtrackQueueTrack {
++  title: string;
++  artist: string;
++  duration: number;
++  preview?: string;
++  deezerId?: number;
++}
++
++export interface SoundtrackQueueAlbum {
++  /** Identifie l'album (son lien Deezer). */
++  key: string;
++  title: string;
++  artist: string;
++  cover?: string;
++  link?: string;
++  /** Le serveur lit les pistes Deezer en entier. */
++  fullPlayback: boolean;
++  tracks: SoundtrackQueueTrack[];
++}
++
++interface SoundtrackPlayerState {
++  album: SoundtrackQueueAlbum | null;
++  index: number;
++  playing: boolean;
++  /** La piste en cours est un extrait de 30 s. */
++  preview: boolean;
++  /** Lance la piste index de l'album (morceau entier si possible). */
++  play: (album: SoundtrackQueueAlbum, index: number) => void;
++  togglePlay: () => void;
++  next: () => void;
++  previous: () => void;
++  close: () => void;
++}
++
++const SoundtrackPlayerContext = createContext<SoundtrackPlayerState | null>(null);
++
++export const SOUNDTRACK_BAR_HEIGHT_PROPERTY = "--soundtrack-bar-height";
++
++const VOLUME_KEY = "sffs.soundtrack.volume";
++
++function fullURL(album: SoundtrackQueueAlbum, t: SoundtrackQueueTrack): string | null {
++  if (!album.fullPlayback || !t.deezerId) return null;
++  const q = new URLSearchParams({ duration: String(t.duration) });
++  const token = getAccessToken();
++  if (token) q.set("token", token);
++  return `/api/v2/sffs/soundtrack/stream/${t.deezerId}?${q}`;
++}
++
++function playable(album: SoundtrackQueueAlbum, t: SoundtrackQueueTrack): boolean {
++  return !!(fullURL(album, t) || t.preview);
++}
++
++export function useSoundtrackPlayer(): SoundtrackPlayerState {
++  const ctx = useContext(SoundtrackPlayerContext);
++  if (!ctx) throw new Error("useSoundtrackPlayer outside SoundtrackPlayerProvider");
++  return ctx;
++}
++
++/** true quand la barre du lecteur est affichée (hors fournisseur : false). */
++export function useSoundtrackBarVisible(): boolean {
++  return !!useContext(SoundtrackPlayerContext)?.album;
++}
++
++export function SoundtrackPlayerProvider({ children }: { children: ReactNode }) {
++  const audioRef = useRef<HTMLAudioElement | null>(null);
++  const [album, setAlbum] = useState<SoundtrackQueueAlbum | null>(null);
++  const [index, setIndex] = useState(0);
++  const [playing, setPlaying] = useState(false);
++  const [preview, setPreview] = useState(false);
++  // Toujours la dernière file, pour les gestionnaires d'événements de <audio>.
++  const queue = useRef<{ album: SoundtrackQueueAlbum | null; index: number; preview: boolean }>({
++    album: null,
++    index: 0,
++    preview: false,
++  });
++
++  const audio = useCallback(() => {
++    if (!audioRef.current) {
++      const a = new Audio();
++      a.preload = "auto";
++      const v = Number(localStorage.getItem(VOLUME_KEY));
++      if (Number.isFinite(v) && v >= 0 && v <= 1 && localStorage.getItem(VOLUME_KEY) !== null) a.volume = v;
++      audioRef.current = a;
++    }
++    return audioRef.current;
++  }, []);
++
++  const start = useCallback(
++    (al: SoundtrackQueueAlbum, i: number, preferFull = true) => {
++      const t = al.tracks[i];
++      if (!t) return;
++      const a = audio();
++      const full = preferFull ? fullURL(al, t) : null;
++      const url = full || t.preview;
++      if (!url) return;
++      queue.current = { album: al, index: i, preview: !full };
++      setAlbum(al);
++      setIndex(i);
++      setPreview(!full);
++      document.dispatchEvent(new Event(THEME_MUSIC_INTERRUPT_EVENT));
++      a.src = url;
++      void a.play().catch((e: unknown) => {
++        if (!(e instanceof DOMException && e.name === "AbortError")) setPlaying(false);
++      });
++    },
++    [audio],
++  );
++
++  const step = useCallback(
++    (dir: 1 | -1) => {
++      const { album: al, index: i } = queue.current;
++      if (!al) return;
++      for (let j = i + dir; j >= 0 && j < al.tracks.length; j += dir) {
++        const t = al.tracks[j];
++        if (t && playable(al, t)) {
++          start(al, j);
++          return;
++        }
++      }
++    },
++    [start],
++  );
++
++  // Événements de la balise <audio> : état de lecture, enchaînement des
++  // pistes (morceaux entiers seulement), repli sur l'extrait en cas d'échec.
++  useEffect(() => {
++    const a = audio();
++    const onPlay = () => setPlaying(true);
++    const onPause = () => setPlaying(false);
++    const onEnded = () => {
++      const { album: al, index: i, preview: p } = queue.current;
++      const cur = al?.tracks[i];
++      if (al && cur && !p && al.tracks.some((t, k) => k > i && playable(al, t))) step(1);
++      else setPlaying(false);
++    };
++    const onError = () => {
++      const { album: al, index: i, preview: p } = queue.current;
++      const cur = al?.tracks[i];
++      if (al && cur && !p && cur.preview) start(al, i, false);
++      else setPlaying(false);
++    };
++    a.addEventListener("play", onPlay);
++    a.addEventListener("pause", onPause);
++    a.addEventListener("ended", onEnded);
++    a.addEventListener("error", onError);
++    // Une vidéo ou un livre audio qui démarre met la bande originale en pause.
++    const onOtherMedia = (e: Event) => {
++      if (e.target !== a && e.target instanceof HTMLMediaElement && !e.target.muted) a.pause();
++    };
++    document.addEventListener("play", onOtherMedia, true);
++    return () => {
++      a.removeEventListener("play", onPlay);
++      a.removeEventListener("pause", onPause);
++      a.removeEventListener("ended", onEnded);
++      a.removeEventListener("error", onError);
++      document.removeEventListener("play", onOtherMedia, true);
++    };
++  }, [audio, start, step]);
++
++  // Contrôles du système (touches multimédia, écran verrouillé).
++  useEffect(() => {
++    if (!("mediaSession" in navigator) || !album) return;
++    const t = album.tracks[index];
++    if (!t) return;
++    navigator.mediaSession.metadata = new MediaMetadata({
++      title: t.title,
++      artist: t.artist || album.artist,
++      album: album.title,
++      artwork: album.cover ? [{ src: album.cover }] : [],
++    });
++    navigator.mediaSession.setActionHandler("play", () => void audio().play());
++    navigator.mediaSession.setActionHandler("pause", () => audio().pause());
++    navigator.mediaSession.setActionHandler("nexttrack", () => step(1));
++    navigator.mediaSession.setActionHandler("previoustrack", () => step(-1));
++  }, [album, index, audio, step]);
++
++  const value = useMemo<SoundtrackPlayerState>(
++    () => ({
++      album,
++      index,
++      playing,
++      preview,
++      play: (al, i) => {
++        const { album: cur, index: ci } = queue.current;
++        if (cur && cur.key === al.key && ci === i && audioRef.current?.src) {
++          void audioRef.current.play();
++          return;
++        }
++        start(al, i);
++      },
++      togglePlay: () => {
++        const a = audio();
++        if (a.paused) void a.play();
++        else a.pause();
++      },
++      next: () => step(1),
++      previous: () => {
++        const a = audio();
++        if (a.currentTime > 3) a.currentTime = 0;
++        else step(-1);
++      },
++      close: () => {
++        const a = audio();
++        a.pause();
++        a.removeAttribute("src");
++        a.load();
++        queue.current = { album: null, index: 0, preview: false };
++        setAlbum(null);
++        setPlaying(false);
++        if ("mediaSession" in navigator) navigator.mediaSession.metadata = null;
++      },
++    }),
++    [album, index, playing, preview, start, step, audio],
++  );
++
++  return (
++    <SoundtrackPlayerContext.Provider value={value}>
++      {children}
++      {album && <SoundtrackBar audio={audio()} />}
++    </SoundtrackPlayerContext.Provider>
++  );
++}
++
++function SoundtrackBar({ audio }: { audio: HTMLAudioElement }) {
++  const { album, index, playing, preview, togglePlay, next, previous, close } = useSoundtrackPlayer();
++  const barRef = useRootHeightProperty(SOUNDTRACK_BAR_HEIGHT_PROPERTY, { includeBottomInset: true });
++  const [time, setTime] = useState({ current: 0, duration: 0, buffered: null as TimeRanges | null });
++  const [volume, setVolume] = useState(audio.volume);
++  const [muted, setMuted] = useState(audio.muted);
++
++  useEffect(() => {
++    const sync = () =>
++      setTime({
++        current: audio.currentTime,
++        duration: Number.isFinite(audio.duration) ? audio.duration : 0,
++        buffered: audio.buffered,
++      });
++    const events = ["timeupdate", "durationchange", "progress", "loadedmetadata", "emptied"];
++    events.forEach((e) => audio.addEventListener(e, sync));
++    sync();
++    return () => events.forEach((e) => audio.removeEventListener(e, sync));
++  }, [audio]);
++
++  if (!album) return null;
++  const t = album.tracks[index];
++  if (!t) return null;
++  const duration = time.duration || t.duration;
++  const seek = (s: number) => {
++    audio.currentTime = Math.max(0, Math.min(s, duration));
++  };
++  const hasPrev = album.tracks.some((x, k) => k < index && playable(album, x));
++  const hasNext = album.tracks.some((x, k) => k > index && playable(album, x));
++
++  // Même placement que la barre des livres audio : de la fin de la barre
++  // latérale au bord de l'écran, au-dessus d'une autre barre de lecture.
++  return (
++    <div
++      ref={barRef}
++      className="bg-background follows-sidebar-collapse fixed end-0 z-40 border-t px-3 pt-2 pb-2 shadow-lg sm:px-6"
++      style={{
++        insetInlineStart: "var(--app-sidebar-offset, 0px)",
++        bottom: "max(var(--watch-bar-height, 0px), var(--audiobook-bar-height, 0px))",
++      }}
++    >
++      <SeekBar
++        currentTime={time.current}
++        duration={duration}
++        buffered={time.buffered}
++        onSeek={seek}
++        onSkip={{ back: () => seek(time.current - 10), forward: () => seek(time.current + 10) }}
++      />
++      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-5">
++        <div className="flex min-w-16 flex-1 basis-0 items-center gap-3 sm:min-w-40">
++          {album.cover && <img src={album.cover} alt="" className="h-11 w-11 shrink-0 rounded object-cover" />}
++          <div className="flex min-w-0 flex-col gap-0.5">
++            <div className="truncate text-[0.9375rem] leading-tight font-semibold" title={t.title}>
++              {t.title}
++            </div>
++            <div className="text-muted-foreground truncate text-[0.75rem] leading-tight" title={album.title}>
++              {t.artist || album.artist} · {album.title}
++            </div>
++            <div className="text-muted-foreground flex items-center gap-2 text-[0.6875rem] leading-tight">
++              <span dir="ltr" className="font-mono tabular-nums">
++                {formatTime(time.current)}
++                <span className="mx-1 opacity-50">/</span>
++                {formatTime(duration)}
++              </span>
++              {preview && <span className="rounded border px-1 uppercase">extrait</span>}
++            </div>
++          </div>
++        </div>
++
++        <div dir="ltr" className="flex flex-none items-center justify-center gap-2 sm:gap-3">
++          <CircleButton size="sm" variant="secondary" ariaLabel="Piste précédente" title="Piste précédente" onClick={previous} disabled={!hasPrev && time.current <= 3}>
++            <SkipBack className="h-4 w-4" strokeWidth={0} fill="currentColor" />
++          </CircleButton>
++          <CircleButton size="md" variant="primary" ariaLabel={playing ? "Pause" : "Lecture"} title={playing ? "Pause" : "Lecture"} onClick={togglePlay} data-paused={!playing}>
++            {playing ? (
++              <Pause className="h-5 w-5" strokeWidth={0} fill="currentColor" />
++            ) : (
++              <Play className="ms-[2px] h-5 w-5" strokeWidth={0} fill="currentColor" />
++            )}
++          </CircleButton>
++          <CircleButton size="sm" variant="secondary" ariaLabel="Piste suivante" title="Piste suivante" onClick={next} disabled={!hasNext}>
++            <SkipForward className="h-4 w-4" strokeWidth={0} fill="currentColor" />
++          </CircleButton>
++        </div>
++
++        <div className="flex min-w-0 flex-1 basis-0 items-center justify-end gap-2">
++          <span className="hidden sm:contents">
++            <VolumeControl
++              tone="surface"
++              volume={volume}
++              muted={muted}
++              onVolumeChange={(v) => {
++                audio.volume = v;
++                setVolume(v);
++                localStorage.setItem(VOLUME_KEY, String(v));
++              }}
++              onMutedChange={(m) => {
++                audio.muted = m;
++                setMuted(m);
++              }}
++            />
++          </span>
++          {album.link && (
++            <a
++              href={album.link}
++              target="_blank"
++              rel="noopener noreferrer"
++              className="text-muted-foreground hover:text-foreground hidden p-1.5 sm:inline-flex"
++              title="Ouvrir l'album sur Deezer"
++              aria-label="Ouvrir l'album sur Deezer"
++            >
++              <ExternalLink className="h-4 w-4" />
++            </a>
++          )}
++          <button
++            type="button"
++            onClick={close}
++            className="text-muted-foreground hover:text-foreground hover:bg-muted rounded-full p-1.5"
++            title="Fermer le lecteur"
++            aria-label="Fermer le lecteur"
++          >
++            <X className="h-4 w-4" />
++          </button>
++        </div>
++      </div>
++    </div>
++  );
++}
+-- 
+2.56.1
+

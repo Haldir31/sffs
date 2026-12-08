@@ -1,0 +1,163 @@
+From cd8dceb27f06aac393b88dac415c85d1ccbb8309 Mon Sep 17 00:00:00 2001
+From: haldir <haldir@localhost>
+Date: Tue, 8 Dec 2026 07:29:03 +0000
+Subject: [PATCH] =?UTF-8?q?sffs=20:=20popularit=C3=A9=20Deezer=20des=20pis?=
+ =?UTF-8?q?tes=20de=20la=20bande=20originale?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Chaque piste porte son « rank » Deezer (score de popularité). Silo Web
+affiche une jauge de 1 à 5 barres, relative aux autres pistes de l'album,
+et une flamme sur les morceaux les plus écoutés de l'album sur Deezer
+(les 3 premiers, 2 pour un album de 5 pistes ou moins).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
+---
+ contracts/api/v2/openapi.json                 |  5 +++
+ internal/apiv2/sffs_soundtrack.go             |  1 +
+ internal/soundtrack/soundtrack.go             |  5 ++-
+ .../components/SoundtrackSection.tsx          | 41 ++++++++++++++++++-
+ 4 files changed, 50 insertions(+), 2 deletions(-)
+
+diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
+index 32b77ccf1..d6af91be0 100644
+--- a/contracts/api/v2/openapi.json
++++ b/contracts/api/v2/openapi.json
+@@ -61708,6 +61708,11 @@
+           "preview": {
+             "type": "string"
+           },
++          "rank": {
++            "description": "Deezer popularity score of the track; higher is more played",
++            "format": "int64",
++            "type": "integer"
++          },
+           "title": {
+             "type": "string"
+           }
+diff --git a/internal/apiv2/sffs_soundtrack.go b/internal/apiv2/sffs_soundtrack.go
+index f7c418844..6bc1b6d67 100644
+--- a/internal/apiv2/sffs_soundtrack.go
++++ b/internal/apiv2/sffs_soundtrack.go
+@@ -36,6 +36,7 @@ type SffsSoundtrackTrack struct {
+ 	Preview  string `json:"preview,omitempty"`
+ 	Link     string `json:"link,omitempty"`
+ 	DeezerID int64  `json:"deezer_id,omitempty" doc:"Deezer track ID; with full_playback, GET /sffs/soundtrack/stream/{deezer_id} plays the whole track"`
++	Rank     int64  `json:"rank,omitempty" doc:"Deezer popularity score of the track; higher is more played"`
+ }
+ 
+ // SffsSoundtrackAlbum is the soundtrack album found for a work.
+diff --git a/internal/soundtrack/soundtrack.go b/internal/soundtrack/soundtrack.go
+index 8d347e4c0..a46709de3 100644
+--- a/internal/soundtrack/soundtrack.go
++++ b/internal/soundtrack/soundtrack.go
+@@ -35,6 +35,8 @@ type Track struct {
+ 	// DeezerID is the Deezer track ID, for full playback with the server's
+ 	// Deezer session.
+ 	DeezerID int64 `json:"deezer_id,omitempty"`
++	// Rank is Deezer's popularity score for the track (higher is more played).
++	Rank int64 `json:"rank,omitempty"`
+ }
+ 
+ // Album is the soundtrack album found for a work.
+@@ -180,6 +182,7 @@ type dzTrack struct {
+ 	Duration int      `json:"duration"`
+ 	Preview  string   `json:"preview"`
+ 	Link     string   `json:"link"`
++	Rank     int64    `json:"rank"`
+ 	Artist   dzArtist `json:"artist"`
+ }
+ 
+@@ -312,7 +315,7 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 		bestAlbum.Tracks.Data = all.Data
+ 	}
+ 	for _, t := range bestAlbum.Tracks.Data {
+-		out.Tracks = append(out.Tracks, Track{Title: t.Title, Artist: t.Artist.Name, Duration: t.Duration, Preview: t.Preview, Link: t.Link, DeezerID: t.ID})
++		out.Tracks = append(out.Tracks, Track{Title: t.Title, Artist: t.Artist.Name, Duration: t.Duration, Preview: t.Preview, Link: t.Link, DeezerID: t.ID, Rank: t.Rank})
+ 	}
+ 	return out, nil
+ }
+diff --git a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+index 5f545648f..c68f934c8 100644
+--- a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
++++ b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+@@ -1,6 +1,6 @@
+ import { useEffect, useRef, useState } from "react";
+ import { useQuery } from "@tanstack/react-query";
+-import { ExternalLink, Music, Pause, Play } from "lucide-react";
++import { ExternalLink, Flame, Music, Pause, Play } from "lucide-react";
+ import { getAccessToken, getDeviceHeaders } from "@/api/client";
+ import { THEME_MUSIC_INTERRUPT_EVENT } from "@/lib/themeMusic";
+ 
+@@ -16,6 +16,7 @@ interface SoundtrackTrack {
+   preview?: string;
+   link?: string;
+   deezer_id?: number;
++  rank?: number;
+ }
+ 
+ interface SoundtrackAlbum {
+@@ -55,6 +56,27 @@ async function fetchSoundtrack(
+   return (await r.json()) as SoundtrackResponse;
+ }
+ 
++// Popularité Deezer d'une piste, de 1 à 5 barres, relative aux autres pistes
++// de l'album (le « rank » Deezer n'a pas d'échelle fixe).
++function popularityLevel(rank: number, min: number, max: number): number {
++  if (max <= min) return 3;
++  return Math.max(1, Math.ceil(((rank - min) / (max - min)) * 5));
++}
++
++function PopularityBars({ level }: { level: number }) {
++  return (
++    <span className="inline-flex h-3 items-end gap-[2px]" aria-hidden="true">
++      {[1, 2, 3, 4, 5].map((b) => (
++        <span
++          key={b}
++          className={`w-[3px] rounded-sm ${b <= level ? "bg-foreground/70" : "bg-foreground/15"}`}
++          style={{ height: `${b * 20}%` }}
++        />
++      ))}
++    </span>
++  );
++}
++
+ function duration(s: number): string {
+   const m = Math.floor(s / 60);
+   return `${m}:${String(s % 60).padStart(2, "0")}`;
+@@ -145,6 +167,13 @@ export default function SoundtrackSection({ title, originalTitle, year, season }
+     start(i);
+   };
+   const canPlayAll = tracks.some((t) => !!fullURL(t));
++  // Les morceaux les plus écoutés de l'album sur Deezer : les 3 premiers
++  // (2 pour un album de 5 pistes ou moins), selon le rank Deezer.
++  const ranks = tracks.map((t) => t.rank ?? 0).filter((r) => r > 0);
++  const minRank = ranks.length ? Math.min(...ranks) : 0;
++  const maxRank = ranks.length ? Math.max(...ranks) : 0;
++  const topCount = tracks.length > 5 ? 3 : tracks.length > 2 ? 2 : 0;
++  const topRanks = new Set([...ranks].sort((a, b) => b - a).slice(0, topCount));
+   const shown = expanded ? tracks : tracks.slice(0, COLLAPSED_TRACKS);
+   const link = "hover:text-foreground underline";
+ 
+@@ -220,6 +249,16 @@ export default function SoundtrackSection({ title, originalTitle, year, season }
+                     {t.artist && t.artist !== album.artist && <span className="text-muted-foreground"> · {t.artist}</span>}
+                   </span>
+                   {playing === i && !full && <span className="text-muted-foreground text-xs">extrait</span>}
++                  {t.rank !== undefined && t.rank > 0 && topRanks.has(t.rank) && (
++                    <span title="Parmi les plus écoutés de l'album sur Deezer" className="inline-flex shrink-0">
++                      <Flame className="h-3.5 w-3.5 text-orange-400" aria-label="Parmi les plus écoutés de l'album sur Deezer" />
++                    </span>
++                  )}
++                  {t.rank !== undefined && t.rank > 0 && ranks.length > 1 && (
++                    <span title={`Popularité sur Deezer : ${popularityLevel(t.rank, minRank, maxRank)}/5`}>
++                      <PopularityBars level={popularityLevel(t.rank, minRank, maxRank)} />
++                    </span>
++                  )}
+                   <span className="text-muted-foreground tabular-nums">{duration(t.duration)}</span>
+                 </li>
+               ))}
+-- 
+2.56.1
+

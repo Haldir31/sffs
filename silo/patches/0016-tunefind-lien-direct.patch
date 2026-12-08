@@ -1,0 +1,269 @@
+From 40ad176ddf2651d3893295199c387d252bb82f08 Mon Sep 17 00:00:00 2001
+From: haldir <haldir@localhost>
+Date: Tue, 8 Dec 2026 07:35:06 +0000
+Subject: [PATCH] =?UTF-8?q?sffs=20:=20lien=20direct=20vers=20la=20page=20T?=
+ =?UTF-8?q?unefind=20du=20film=20ou=20de=20la=20s=C3=A9rie?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+La recherche Tunefind (/search/site?q=) ne mène nulle part. Le lien va
+maintenant à la page de l'œuvre : /movie/<slug>-<année> pour un film,
+/show/<slug> pour une série et /show/<slug>/season-<n> pour une saison ou
+un épisode. Le slug suit celui de Tunefind (minuscules, sans accents ni
+apostrophes, « & » écrit « and », tirets) et part du titre original quand
+il est en alphabet latin, Tunefind utilisant les titres anglais. Silo Web
+envoie le genre (kind=movie|show) et, sur un épisode, le titre original
+de la série.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
+---
+ contracts/api/v2/openapi.json                 | 14 ++++
+ internal/apiv2/sffs_soundtrack.go             |  3 +-
+ internal/soundtrack/soundtrack.go             | 73 ++++++++++++++++++-
+ internal/soundtrack/soundtrack_test.go        | 21 ++++++
+ web/src/pages/ItemDetail/EpisodeContent.tsx   |  4 +
+ web/src/pages/ItemDetail/MovieContent.tsx     |  2 +-
+ web/src/pages/ItemDetail/SeriesContent.tsx    |  2 +-
+ .../components/SoundtrackSection.tsx          |  5 +-
+ 8 files changed, 118 insertions(+), 6 deletions(-)
+
+diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
+index d6af91be0..39912ee39 100644
+--- a/contracts/api/v2/openapi.json
++++ b/contracts/api/v2/openapi.json
+@@ -258633,6 +258633,20 @@
+               "minimum": 0,
+               "type": "integer"
+             }
++          },
++          {
++            "description": "movie (default) or show, for the Tunefind page link",
++            "explode": false,
++            "in": "query",
++            "name": "kind",
++            "schema": {
++              "description": "movie (default) or show, for the Tunefind page link",
++              "enum": [
++                "movie",
++                "show"
++              ],
++              "type": "string"
++            }
+           }
+         ],
+         "responses": {
+diff --git a/internal/apiv2/sffs_soundtrack.go b/internal/apiv2/sffs_soundtrack.go
+index 6bc1b6d67..bbefcfe22 100644
+--- a/internal/apiv2/sffs_soundtrack.go
++++ b/internal/apiv2/sffs_soundtrack.go
+@@ -25,6 +25,7 @@ type SffsSoundtrackInput struct {
+ 	OriginalTitle string `query:"original_title" maxLength:"300"`
+ 	Year          int    `query:"year" minimum:"0" maximum:"3000" doc:"Release year; the season's year for a season or an episode"`
+ 	Season        int    `query:"season" minimum:"0" maximum:"500" doc:"Season number; 0 for a film or a whole series"`
++	Kind          string `query:"kind" enum:"movie,show" doc:"movie (default) or show, for the Tunefind page link"`
+ }
+ 
+ // SffsSoundtrackTrack is one soundtrack album track. The API keeps its own
+@@ -72,7 +73,7 @@ func registerSffsSoundtrack(reg *Registry) {
+ 		"Soundtrack album (Deezer) and Tunefind search link for a film, a series or a season."), Class: ClassAuthenticated},
+ 		func(ctx context.Context, in *SffsSoundtrackInput) (*SffsSoundtrackOutput, error) {
+ 			title := strings.TrimSpace(in.Title)
+-			out := &SffsSoundtrackOutput{Body: SffsSoundtrack{TunefindURL: soundtrack.TunefindURL(title), FullPlayback: sffsSoundtrackStreamer != nil}}
++			out := &SffsSoundtrackOutput{Body: SffsSoundtrack{TunefindURL: soundtrack.TunefindURL([]string{in.OriginalTitle, title}, in.Kind == "show", in.Year, in.Season), FullPlayback: sffsSoundtrackStreamer != nil}}
+ 			album, err := sffsSoundtrackFinder.Find(ctx, soundtrack.Query{Titles: []string{in.OriginalTitle, title}, Year: in.Year, Season: in.Season})
+ 			if err != nil {
+ 				slog.WarnContext(ctx, "sffs: bande originale indisponible", "component", "api", "error", err)
+diff --git a/internal/soundtrack/soundtrack.go b/internal/soundtrack/soundtrack.go
+index a46709de3..96448c4bd 100644
+--- a/internal/soundtrack/soundtrack.go
++++ b/internal/soundtrack/soundtrack.go
+@@ -321,6 +321,75 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ }
+ 
+ // TunefindURL links a work to Tunefind's own search (its pages need a browser).
+-func TunefindURL(title string) string {
+-	return "https://www.tunefind.com/search/site?q=" + url.QueryEscape(strings.TrimSpace(title))
++func TunefindURL(titles []string, show bool, year, season int) string {
++	slug := ""
++	for _, t := range titles {
++		if s := tunefindSlug(t); s != "" && latin(t) {
++			slug = s
++			break
++		}
++	}
++	if slug == "" {
++		for _, t := range titles {
++			if s := tunefindSlug(t); s != "" {
++				slug = s
++				break
++			}
++		}
++	}
++	if slug == "" {
++		return "https://www.tunefind.com/"
++	}
++	if show {
++		u := "https://www.tunefind.com/show/" + slug
++		if season > 0 {
++			u += "/season-" + strconv.Itoa(season)
++		}
++		return u
++	}
++	if year > 0 {
++		slug += "-" + strconv.Itoa(year)
++	}
++	return "https://www.tunefind.com/movie/" + slug
++}
++
++// latin reports whether the title's letters are Latin script (Tunefind uses
++// English titles: a Japanese or Korean original title makes no slug).
++func latin(s string) bool {
++	for _, r := range s {
++		if unicode.IsLetter(r) && !unicode.Is(unicode.Latin, r) {
++			return false
++		}
++	}
++	return true
++}
++
++// tunefindSlug builds Tunefind's URL slug: lower case, accents removed,
++// apostrophes dropped, "&" spelled "and", every other run of non-alphanumeric
++// characters a single hyphen ("Spider-Man: Brand New Day" →
++// "spider-man-brand-new-day").
++func tunefindSlug(title string) string {
++	var b strings.Builder
++	dash := false
++	for _, r := range norm.NFD.String(strings.ToLower(strings.TrimSpace(title))) {
++		switch {
++		case unicode.Is(unicode.Mn, r), r == '\'', r == '’', r == '‘':
++			continue
++		case r == '&':
++			if b.Len() > 0 && !dash {
++				b.WriteByte('-')
++			}
++			b.WriteString("and")
++			dash = false
++		case r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r)):
++			b.WriteRune(r)
++			dash = false
++		default:
++			if b.Len() > 0 && !dash {
++				b.WriteByte('-')
++				dash = true
++			}
++		}
++	}
++	return strings.Trim(b.String(), "-")
+ }
+diff --git a/internal/soundtrack/soundtrack_test.go b/internal/soundtrack/soundtrack_test.go
+index 2e3758618..ccf2e6aaa 100644
+--- a/internal/soundtrack/soundtrack_test.go
++++ b/internal/soundtrack/soundtrack_test.go
+@@ -74,3 +74,24 @@ func TestDeezerStreamOnlyFromDeezerCDN(t *testing.T) {
+ 		t.Error("looksLikePreview")
+ 	}
+ }
++
++func TestTunefindURL(t *testing.T) {
++	for _, c := range []struct {
++		titles       []string
++		show         bool
++		year, season int
++		want         string
++	}{
++		{[]string{"Spider-Man: Brand New Day", "Spider-Man : Brand New Day"}, false, 2026, 0, "https://www.tunefind.com/movie/spider-man-brand-new-day-2026"},
++		{[]string{"", "Interstellar"}, false, 2014, 0, "https://www.tunefind.com/movie/interstellar-2014"},
++		{[]string{"Ocean's Eleven"}, false, 2001, 0, "https://www.tunefind.com/movie/oceans-eleven-2001"},
++		{[]string{"Fast & Furious"}, false, 2009, 0, "https://www.tunefind.com/movie/fast-and-furious-2009"},
++		{[]string{"千と千尋の神隠し", "Le Voyage de Chihiro"}, false, 2001, 0, "https://www.tunefind.com/movie/le-voyage-de-chihiro-2001"},
++		{[]string{"Stranger Things"}, true, 2016, 4, "https://www.tunefind.com/show/stranger-things/season-4"},
++		{[]string{"Café Society"}, true, 0, 0, "https://www.tunefind.com/show/cafe-society"},
++	} {
++		if got := TunefindURL(c.titles, c.show, c.year, c.season); got != c.want {
++			t.Errorf("TunefindURL(%q) = %q, want %q", c.titles, got, c.want)
++		}
++	}
++}
+diff --git a/web/src/pages/ItemDetail/EpisodeContent.tsx b/web/src/pages/ItemDetail/EpisodeContent.tsx
+index afc22ddbf..ff83a2139 100644
+--- a/web/src/pages/ItemDetail/EpisodeContent.tsx
++++ b/web/src/pages/ItemDetail/EpisodeContent.tsx
+@@ -130,6 +130,8 @@ export default function EpisodeContent({
+     libraryId,
+   );
+   const overviewSource = hasOwnOverview ? item : series;
++  // sffs : titre original de la série pour la bande originale (Deezer, Tunefind).
++  const { data: soundtrackSeries } = useCatalogItemDetail(item.series_id, libraryId);
+   const { translating: overviewTranslating, onTranslate: onTranslateOverview } =
+     useOnViewTranslation(overviewSource);
+   // Episode tabs describe the episodes the video plays, so they follow the
+@@ -553,8 +555,10 @@ export default function EpisodeContent({
+         {item.series_title && (
+           <SoundtrackSection
+             title={item.series_title}
++            originalTitle={soundtrackSeries?.original_title}
+             year={item.air_date?.slice(0, 4)}
+             season={item.season_number ?? undefined}
++            kind="show"
+           />
+         )}
+       </div>
+diff --git a/web/src/pages/ItemDetail/MovieContent.tsx b/web/src/pages/ItemDetail/MovieContent.tsx
+index 2a91fd437..572bcd812 100644
+--- a/web/src/pages/ItemDetail/MovieContent.tsx
++++ b/web/src/pages/ItemDetail/MovieContent.tsx
+@@ -425,7 +425,7 @@ export default function MovieContent({
+       {item.videos && item.videos.length > 0 && <TrailersSection videos={item.videos} />}
+ 
+       {/* sffs : bande originale */}
+-      <SoundtrackSection title={title} originalTitle={item.original_title} year={item.year} />
++      <SoundtrackSection title={title} originalTitle={item.original_title} year={item.year} kind="movie" />
+ 
+       <MovieBoxSetRow contentId={item.content_id} libraryId={libraryId} />
+ 
+diff --git a/web/src/pages/ItemDetail/SeriesContent.tsx b/web/src/pages/ItemDetail/SeriesContent.tsx
+index 5ddc928de..ce4c6edba 100644
+--- a/web/src/pages/ItemDetail/SeriesContent.tsx
++++ b/web/src/pages/ItemDetail/SeriesContent.tsx
+@@ -364,7 +364,7 @@ export default function SeriesContent({
+       {item.videos && item.videos.length > 0 && <TrailersSection videos={item.videos} />}
+ 
+       {/* sffs : bande originale */}
+-      <SoundtrackSection title={title} originalTitle={item.original_title} year={firstYear} />
++      <SoundtrackSection title={title} originalTitle={item.original_title} year={firstYear} kind="show" />
+ 
+       {((item.cast?.length ?? 0) > 0 || crewGroups.some((g) => g.members.length > 0)) && (
+         <DetailSection title={t("web.detail.sections.castAndCrew")}>
+diff --git a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+index c68f934c8..feca54e8b 100644
+--- a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
++++ b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+@@ -40,6 +40,8 @@ interface SoundtrackSectionProps {
+   originalTitle?: string;
+   year?: number | string;
+   season?: number;
++  // show : série ou épisode (lien Tunefind /show/…), sinon film.
++  kind?: "movie" | "show";
+ }
+ 
+ const COLLAPSED_TRACKS = 10;
+@@ -82,12 +84,13 @@ function duration(s: number): string {
+   return `${m}:${String(s % 60).padStart(2, "0")}`;
+ }
+ 
+-export default function SoundtrackSection({ title, originalTitle, year, season }: SoundtrackSectionProps) {
++export default function SoundtrackSection({ title, originalTitle, year, season, kind }: SoundtrackSectionProps) {
+   const y = year ? String(year).slice(0, 4) : "";
+   const q: Record<string, string> = { title };
+   if (originalTitle && originalTitle !== title) q.original_title = originalTitle;
+   if (y && /^\d{4}$/.test(y)) q.year = y;
+   if (season && season > 0) q.season = String(season);
++  if (kind === "show") q.kind = "show";
+ 
+   const { data } = useQuery({
+     queryKey: ["sffs-soundtrack", q],
+-- 
+2.56.1
+
