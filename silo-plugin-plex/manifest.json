@@ -1,0 +1,55 @@
+{
+  "plugin_id": "silo.auth.plex",
+  "version": "0.1.0",
+  "checksum": "__CHECKSUM__",
+  "silo_api_version": "v1",
+  "presentation": {
+    "display_name": "Connexion Plex",
+    "summary": "Se connecter à Silo avec un compte Plex, réservé aux amis et aux partages d'un compte Plex.",
+    "description_markdown": "La personne se connecte sur plex.tv ; Silo l'accepte si elle est le propriétaire du compte Plex configuré, un utilisateur avec qui il partage un serveur, un membre de son foyer Plex ou un de ses amis Plex. À la première connexion, son compte Silo est créé (création automatique de la liaison). Les accès sont revérifiés régulièrement : une personne retirée des amis et des partages perd l'accès.",
+    "setup_markdown": "Donner le jeton (X-Plex-Token) du compte Plex propriétaire. Il reste chez Silo, chiffré, et ne sert qu'à lire la liste des amis et des partages.",
+    "license_spdx": "AGPL-3.0-only"
+  },
+  "supported_platforms": [
+    {"os": "linux", "arch": "amd64"},
+    {"os": "linux", "arch": "arm64"}
+  ],
+  "capabilities": [
+    {
+      "type": "auth_provider.v1",
+      "id": "plex",
+      "display_name": "Plex",
+      "description": "Connexion avec un compte Plex ami ou partagé.",
+      "auth_modes": ["oauth2"],
+      "icon_url": "https://www.plex.tv/wp-content/themes/plex/assets/img/favicons/plex-180.png",
+      "metadata": {"connection_test": true}
+    }
+  ],
+  "global_config_schema": [
+    {
+      "key": "plex",
+      "title": "Compte Plex propriétaire",
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"owner_token\":{\"type\":\"string\"},\"product\":{\"type\":\"string\"}}}",
+      "admin_form": {
+        "submit_label": "Enregistrer",
+        "fields": [
+          {
+            "key": "owner_token",
+            "label": "Jeton Plex du propriétaire",
+            "description": "X-Plex-Token du compte dont les amis et les partages peuvent se connecter.",
+            "control": "ADMIN_FORM_CONTROL_PASSWORD",
+            "secret": true,
+            "required": true
+          },
+          {
+            "key": "product",
+            "label": "Nom affiché sur plex.tv",
+            "description": "Nom de l'application que Plex montre à la connexion.",
+            "control": "ADMIN_FORM_CONTROL_TEXT",
+            "default_value": "Silo"
+          }
+        ]
+      }
+    }
+  ]
+}
