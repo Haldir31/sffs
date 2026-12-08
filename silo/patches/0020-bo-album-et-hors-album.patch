@@ -1,0 +1,155 @@
+From 7bb39fac22cdc5f7c5f490ffb39c29c9c47a4c49 Mon Sep 17 00:00:00 2001
+From: haldir <haldir@localhost>
+Date: Tue, 8 Dec 2026 11:29:57 +0000
+Subject: [PATCH] sffs : bande originale, distinguer l'album des chansons hors
+ album, sans lien Tunefind
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
+---
+ .../components/SoundtrackSection.tsx          | 71 ++++++++++++-------
+ 1 file changed, 47 insertions(+), 24 deletions(-)
+
+diff --git a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+index 9f47b130a..01dd6da6c 100644
+--- a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
++++ b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+@@ -1,13 +1,14 @@
+ import { useState } from "react";
+ import { useQuery } from "@tanstack/react-query";
+-import { ExternalLink, Flame, Music, Pause, Play } from "lucide-react";
++import { Clapperboard, Disc3, Flame, Music, Pause, Play } from "lucide-react";
+ import { getAccessToken, getDeviceHeaders } from "@/api/client";
+ import { useSoundtrackPlayer, type SoundtrackQueueAlbum } from "@/soundtrack/SoundtrackPlayer";
+ 
+ // sffs : bande originale d'un film, d'une série ou d'une saison (album trouvé
+ // par le serveur sur Deezer ; morceaux entiers lus par le serveur avec sa
+-// session Deezer, sinon extraits de 30 s ; lien de recherche Tunefind). Textes en français : la section n'existe que sur ce
+-// serveur.
++// session Deezer, sinon extraits de 30 s), puis les chansons entendues dans
++// l'œuvre qui ne sont pas sur l'album (API Tunefind). Textes en français : la
++// section n'existe que sur ce serveur.
+ 
+ interface SoundtrackTrack {
+   title: string;
+@@ -63,6 +64,29 @@ interface SoundtrackSectionProps {
+ 
+ const COLLAPSED_TRACKS = 10;
+ 
++// Titre comparable : minuscules, sans accents, sans ponctuation ni mention
++// de version entre parenthèses ou après un tiret.
++function foldTitle(t: string): string {
++  return t
++    .normalize("NFD")
++    .replace(/[\u0300-\u036f]/g, "")
++    .toLowerCase()
++    .replace(/\s*[([].*$/, "")
++    .replace(/\s+-\s+.*$/, "")
++    .replace(/[^a-z0-9]+/g, " ")
++    .trim();
++}
++
++// Étiquette qui distingue l'album de la BO des chansons complémentaires.
++function KindBadge({ icon: Icon, children }: { icon: typeof Disc3; children: string }) {
++  return (
++    <span className="bg-muted text-muted-foreground mb-1 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium tracking-wide uppercase">
++      <Icon className="h-3 w-3" aria-hidden="true" />
++      {children}
++    </span>
++  );
++}
++
+ async function fetchSoundtrack(
+   q: Record<string, string>,
+   signal: AbortSignal,
+@@ -252,14 +276,22 @@ export default function SoundtrackSection({
+     : null;
+   const thisAlbum = !!queue && player.album?.key === queue.key;
+   // Les chansons entendues (Tunefind) forment une deuxième file du lecteur.
+-  const sceneSongs = data.scene_songs ?? [];
++  // Celles déjà sur l'album n'y sont pas répétées : leur scène s'affiche sur
++  // la piste de l'album.
++  const albumIds = new Set(tracks.map((t) => t.deezer_id).filter((id): id is number => !!id));
++  const albumTitles = new Set(tracks.map((t) => foldTitle(t.title)));
++  const sceneOf = new Map<string, string>();
++  const sceneSongs = (data.scene_songs ?? []).filter((s) => {
++    const onAlbum = (!!s.deezer_id && albumIds.has(s.deezer_id)) || albumTitles.has(foldTitle(s.title));
++    if (onAlbum && s.scene) sceneOf.set(foldTitle(s.title), s.scene);
++    return !onAlbum;
++  });
+   const sceneQueue: SoundtrackQueueAlbum | null = sceneSongs.length
+     ? {
+         key: `tunefind:${data.tunefind_url}`,
+         title: `Chansons entendues · ${title}${season && season > 0 ? ` · S${season}${episode ? `E${episode}` : ""}` : ""}`,
+-        artist: "Tunefind",
++        artist: "Hors album",
+         cover: album?.cover,
+-        link: data.tunefind_url,
+         fullPlayback: data.full_playback === true,
+         tracks: sceneSongs.map((s) => ({
+           title: s.title,
+@@ -292,27 +324,16 @@ export default function SoundtrackSection({
+ 
+   return (
+     <div>
+-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+-        <h2 className="text-xl font-semibold tracking-tight">
+-          Bande originale{season && season > 0 ? ` · saison ${season}` : ""}
+-        </h2>
+-        <a
+-          href={data.tunefind_url}
+-          target="_blank"
+-          rel="noopener noreferrer"
+-          className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-sm"
+-        >
+-          <Music className="h-4 w-4" aria-hidden="true" />
+-          Voir sur Tunefind
+-          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+-        </a>
+-      </div>
++      <h2 className="mb-5 text-xl font-semibold tracking-tight">
++        Musique{season && season > 0 ? ` · saison ${season}` : ""}
++      </h2>
+       {album ? (
+         <div className="flex flex-col gap-5 sm:flex-row">
+           {album.cover && (
+             <img src={album.cover} alt="" loading="lazy" className="h-36 w-36 shrink-0 rounded-md object-cover shadow" />
+           )}
+           <div className="min-w-0 flex-1">
++            <KindBadge icon={Disc3}>Album de la bande originale</KindBadge>
+             <p className="font-medium">{album.title}</p>
+             <p className="text-muted-foreground text-sm">
+               {album.artist}
+@@ -324,6 +345,7 @@ export default function SoundtrackSection({
+                 artist: t.artist,
+                 duration: t.duration,
+                 rank: t.rank,
++                scene: sceneOf.get(foldTitle(t.title)),
+                 playable: playable(t),
+                 full: fullURL(t),
+               }))}
+@@ -339,17 +361,18 @@ export default function SoundtrackSection({
+         <p className="text-muted-foreground text-sm">Aucun album de bande originale trouvé pour ce titre.</p>
+       )}
+       {sceneSongs.length > 0 && (
+-        <div className="mt-8 flex flex-col gap-5 sm:flex-row">
+-          <div className="bg-muted text-muted-foreground flex h-36 w-36 shrink-0 items-center justify-center rounded-md shadow">
++        <div className="mt-8 flex flex-col gap-5 border-t border-white/10 pt-8 sm:flex-row">
++          <div className="flex h-36 w-36 shrink-0 items-center justify-center rounded-md border border-dashed border-white/20 text-muted-foreground">
+             <Music className="h-12 w-12" aria-hidden="true" />
+           </div>
+           <div className="min-w-0 flex-1">
++            <KindBadge icon={Clapperboard}>Hors album · morceaux complémentaires</KindBadge>
+             <p className="font-medium">
+               Chansons entendues{" "}
+               {kind === "show" && !episode ? "(générique)" : episode ? "dans l'épisode" : "dans le film"}
+             </p>
+             <p className="text-muted-foreground text-sm">
+-              Tunefind · {sceneSongs.length} {sceneSongs.length > 1 ? "chansons" : "chanson"}
++              {sceneSongs.length} {sceneSongs.length > 1 ? "chansons absentes" : "chanson absente"} de l'album, avec leur scène
+             </p>
+             <TrackRows
+               rows={sceneSongs.map((s) => ({
+-- 
+2.56.1
+
