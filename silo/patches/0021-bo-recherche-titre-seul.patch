@@ -1,0 +1,166 @@
+From 97c1b0864d573212b1ec982f6afe39d18e02cc6f Mon Sep 17 00:00:00 2001
+From: haldir <haldir@localhost>
+Date: Tue, 8 Dec 2026 21:25:04 +0000
+Subject: [PATCH] sffs : bande originale, recherche par le titre seul et titres
+ en mots entiers
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Deezer exige tous les mots de la recherche : un album nommé comme le film
+(« 10 Cloverfield Lane ») n'était jamais trouvé. Recherche aussi par le
+titre seul, avec le genre Deezer Films/Jeux exigé quand le titre de l'album
+n'a pas de mot de bande originale. Le titre de l'œuvre est cherché en mots
+entiers (« Her » n'est plus dans « Mes héros »), « motion picture » ne compte
+plus comme deux mots en trop, et un album renvoyé pour le titre français mais
+écarté n'empêche plus de le retenir par le titre original (Premier contact,
+Là-haut).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
+---
+ internal/soundtrack/soundtrack.go      | 48 ++++++++++++++++++++++----
+ internal/soundtrack/soundtrack_test.go | 21 +++++++++++
+ 2 files changed, 63 insertions(+), 6 deletions(-)
+
+diff --git a/internal/soundtrack/soundtrack.go b/internal/soundtrack/soundtrack.go
+index 96448c4bd..76bc18cb3 100644
+--- a/internal/soundtrack/soundtrack.go
++++ b/internal/soundtrack/soundtrack.go
+@@ -171,7 +171,14 @@ type dzAlbum struct {
+ 	RecordType  string   `json:"record_type"`
+ 	Artist      dzArtist `json:"artist"`
+ 	ReleaseDate string   `json:"release_date"`
+-	Tracks      struct {
++	GenreID     int      `json:"genre_id"`
++	Genres      struct {
++		Data []struct {
++			ID   int    `json:"id"`
++			Name string `json:"name"`
++		} `json:"data"`
++	} `json:"genres"`
++	Tracks struct {
+ 		Data []dzTrack `json:"data"`
+ 	} `json:"tracks"`
+ }
+@@ -216,7 +223,8 @@ type candidate struct {
+ // score rates a search hit against one title (no release year yet).
+ func score(a dzAlbum, title string, season int) (float64, bool) {
+ 	at, nt := fold(a.Title), fold(title)
+-	if nt == "" || !strings.Contains(at, nt) {
++	// Le titre de l'œuvre, en mots entiers (« her » n'est pas dans « héros »).
++	if nt == "" || !strings.Contains(" "+at+" ", " "+nt+" ") {
+ 		return 0, false
+ 	}
+ 	s := 10.0
+@@ -238,7 +246,10 @@ func score(a dzAlbum, title string, season int) (float64, bool) {
+ 			s -= 6
+ 		}
+ 	}
+-	for _, w := range strings.Fields(strings.Replace(at, nt, " ", 1)) {
++	// Les expressions de bande originale (« motion picture ») ne comptent
++	// pas comme mots en trop.
++	rest := reKeyword.ReplaceAllString(" "+strings.Replace(" "+at+" ", " "+nt+" ", " ", 1)+" ", " ")
++	for _, w := range strings.Fields(rest) {
+ 		if !reKeyword.MatchString(w) && !stopWords[w] && !reSeason.MatchString(w) {
+ 			s -= 3 // words that are neither the title nor soundtrack wording
+ 		}
+@@ -252,7 +263,9 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 	var cands []candidate
+ 	seen := map[int64]bool{}
+ 	for _, t := range q.Titles {
+-		queries := []string{t + " soundtrack", t + " original motion picture soundtrack", t + " bande originale"}
++		// Deezer exige tous les mots : le titre seul trouve les albums
++		// nommés comme l'œuvre (« 10 Cloverfield Lane » de Bear McCreary).
++		queries := []string{t + " soundtrack", t + " original motion picture soundtrack", t + " bande originale", t}
+ 		if q.Season > 0 {
+ 			queries = append([]string{fmt.Sprintf("%s season %d soundtrack", t, q.Season)}, queries...)
+ 		}
+@@ -267,8 +280,10 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 				if seen[a.ID] {
+ 					continue
+ 				}
+-				seen[a.ID] = true
++				// Vu seulement s'il est retenu : Deezer renvoie aussi l'album
++				// anglais pour le titre français, qui ne le nomme pas.
+ 				if s, ok := score(a, t, q.Season); ok {
++					seen[a.ID] = true
+ 					cands = append(cands, candidate{score: s, album: a, matched: t})
+ 				}
+ 			}
+@@ -278,7 +293,7 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 	var best *candidate
+ 	var bestAlbum dzAlbum
+ 	for i := range cands {
+-		if i >= 6 {
++		if i >= 10 {
+ 			break
+ 		}
+ 		c := &cands[i]
+@@ -297,6 +312,14 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 				c.score -= min(20, 2*float64(d))
+ 			}
+ 		}
++		// Genre Deezer « Films/Jeux » : une bande originale. Un album sans
++		// mot de bande originale dans son titre doit l'avoir (homonymes).
++		switch {
++		case filmGenre(full):
++			c.score += 6
++		case !reKeyword.MatchString(fold(full.Title)):
++			c.score -= 10
++		}
+ 		if c.score >= minScore && (best == nil || c.score > best.score) {
+ 			best, bestAlbum = c, full
+ 		}
+@@ -320,6 +343,19 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 	return out, nil
+ }
+ 
++// filmGenre: Deezer files the album under Films/Games (173) or a film score genre.
++func filmGenre(a dzAlbum) bool {
++	if a.GenreID == 173 {
++		return true
++	}
++	for _, g := range a.Genres.Data {
++		if g.ID == 173 || strings.Contains(strings.ToLower(g.Name), "film") {
++			return true
++		}
++	}
++	return false
++}
++
+ // TunefindURL links a work to Tunefind's own search (its pages need a browser).
+ func TunefindURL(titles []string, show bool, year, season int) string {
+ 	slug := ""
+diff --git a/internal/soundtrack/soundtrack_test.go b/internal/soundtrack/soundtrack_test.go
+index ccf2e6aaa..57a487a8a 100644
+--- a/internal/soundtrack/soundtrack_test.go
++++ b/internal/soundtrack/soundtrack_test.go
+@@ -95,3 +95,24 @@ func TestTunefindURL(t *testing.T) {
+ 		}
+ 	}
+ }
++
++func TestFindAlbumNamedLikeTheFilm(t *testing.T) {
++	score := dzAlbum{ID: 4, Title: "10 Cloverfield Lane", RecordType: "album", Artist: dzArtist{"Bear McCreary"}, ReleaseDate: "2016-04-14", GenreID: 173}
++	rap := dzAlbum{ID: 5, Title: "10 Cloverfield Lane", RecordType: "album", Artist: dzArtist{"Z"}, ReleaseDate: "2016-04-10", GenreID: 116}
++	srv := fakeDeezer(t, map[string]dzAlbum{"4": score, "5": rap}, []dzAlbum{rap, score})
++	defer srv.Close()
++	f := New()
++	f.Base = srv.URL
++	a, err := f.Find(context.Background(), Query{Titles: []string{"10 Cloverfield Lane"}, Year: 2016})
++	if err != nil || a == nil || a.Artist != "Bear McCreary" {
++		t.Fatalf("album = %+v, err = %v", a, err)
++	}
++	// Un homonyme hors genre film, sans mot de bande originale : rien.
++	srv2 := fakeDeezer(t, map[string]dzAlbum{"5": rap}, []dzAlbum{rap})
++	defer srv2.Close()
++	f2 := New()
++	f2.Base = srv2.URL
++	if a, err := f2.Find(context.Background(), Query{Titles: []string{"10 Cloverfield Lane"}, Year: 2016}); err != nil || a != nil {
++		t.Fatalf("homonyme retenu: %+v, err = %v", a, err)
++	}
++}
+-- 
+2.56.1
+
