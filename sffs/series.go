@@ -531,6 +531,28 @@ func releaseYear(name string) int {
 	return y
 }
 
+var releaseSeasonRe = regexp.MustCompile(`(?:^|[^a-z0-9])(?:s|saison[ ._]?|season[ ._]?)([0-9]{1,2})(?:e[0-9]+|[^a-z0-9]|$)`)
+
+// yearBeforeSeason : saison annoncée par le nom de la release, si une année la précède
+// (« Titre.2023.S02… », pas « Titre S08 (2001) »).
+func yearBeforeSeason(name string) (int, bool) {
+	name = releaseDateRe.ReplaceAllString(strings.ToLower(name), " ")
+	s := releaseSeasonRe.FindStringSubmatchIndex(name)
+	y := releaseYearRe.FindStringSubmatchIndex(name)
+	if s == nil || y == nil || y[2] > s[2] {
+		return 0, false
+	}
+	n, _ := strconv.Atoi(name[s[2]:s[3]])
+	return n, true
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
 // fixShowYears : StreamFusion rattache parfois les releases d'une série récente à une série
 // homonyme plus ancienne (« La Petite Maison dans la prairie » 2026 rangée sous celle de 1974).
 // Une release dont le nom porte une autre année que sa série passe à la série du même nom qui
@@ -543,22 +565,40 @@ func fixShowYears(infos map[int64]*tvInfo, byShow map[int64][]seriesRow, alko ma
 			byName[k] = append(byName[k], id)
 		}
 	}
-	// sibling : la série homonyme de id qui commence l'année y (0 si aucune, ou plusieurs).
-	sibling := func(id int64, y int) int64 {
-		info := infos[id]
-		if y == 0 || info == nil || info.Year == 0 || y == info.Year {
-			return 0
-		}
+	// homonym : la série homonyme de id qui commence à d ans de l'année y (0 si aucune, ou plusieurs).
+	homonym := func(id int64, y, d int) int64 {
 		var found int64
-		for _, o := range byName[strings.ToLower(cleanName(info.Name))] {
-			if o != id && infos[o].Year == y {
+		for _, o := range byName[strings.ToLower(cleanName(infos[id].Name))] {
+			if o != id && abs(infos[o].Year-y) == d {
 				if found != 0 {
-					return 0 // deux séries de ce nom cette année-là : on ne choisit pas
+					return 0 // deux séries de ce nom à cet écart : on ne choisit pas
 				}
 				found = o
 			}
 		}
 		return found
+	}
+	// sibling : série où ranger une release de l'année y. Même année de début d'abord ; sinon à un
+	// an près (« Doctor.Who.2023.S02 » : la série de 2024, annoncée et tournée en 2023), si la série
+	// actuelle est plus loin, si l'année suit le titre (avant la saison : après, c'est l'année de
+	// diffusion de cette saison, « Friends S08 (2001) ») et si la série visée a cette saison.
+	sibling := func(id int64, y int, name string) int64 {
+		info := infos[id]
+		if y == 0 || info == nil || info.Year == 0 || y == info.Year {
+			return 0
+		}
+		if o := homonym(id, y, 0); o != 0 {
+			return o
+		}
+		season, ok := yearBeforeSeason(name)
+		if abs(info.Year-y) <= 1 || !ok {
+			return 0
+		}
+		o := homonym(id, y, 1)
+		if o == 0 || infos[o].Seasons[season] == 0 {
+			return 0
+		}
+		return o
 	}
 	moved := 0
 	ids := make([]int64, 0, len(byName))
@@ -572,7 +612,7 @@ func fixShowYears(infos map[int64]*tvInfo, byShow map[int64][]seriesRow, alko ma
 		if rows := byShow[id]; len(rows) > 0 {
 			keep := rows[:0:0]
 			for _, r := range rows {
-				if o := sibling(id, releaseYear(r.raw)); o != 0 {
+				if o := sibling(id, releaseYear(r.raw), r.raw); o != 0 {
 					r.tmdb = o
 					byShow[o] = append(byShow[o], r)
 					moved++
@@ -585,7 +625,7 @@ func fixShowYears(infos map[int64]*tvInfo, byShow map[int64][]seriesRow, alko ma
 		if rows := alko[id]; len(rows) > 0 {
 			keep := rows[:0:0]
 			for _, r := range rows {
-				if o := sibling(id, releaseYear(r.filename)); o != 0 {
+				if o := sibling(id, releaseYear(r.filename), r.filename); o != 0 {
 					r.tmdb = o
 					alko[o] = append(alko[o], r)
 					moved++
