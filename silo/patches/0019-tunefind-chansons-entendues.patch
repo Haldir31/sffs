@@ -1,0 +1,925 @@
+From d2faec9253fc72c48a3f1a3e6a3bd7fd8885207d Mon Sep 17 00:00:00 2001
+From: haldir <haldir@localhost>
+Date: Tue, 8 Dec 2026 08:22:31 +0000
+Subject: [PATCH] sffs : chansons entendues (API Tunefind) dans la section
+ bande originale
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Avec un accès à l'API Tunefind (fichier SFFS_TUNEFIND_FILE), la section
+« Bande originale » montre les chansons entendues dans le film, l'épisode
+ou le générique de la série, trouvées par l'identifiant TMDB, avec la
+scène où chacune passe. Le lien Tunefind est celui que renvoie l'API.
+Les réponses restent 12 h en mémoire (les conditions de l'API interdisent
+plus de 24 h).
+
+Chaque chanson est cherchée sur Deezer par son ISRC et par une recherche
+artiste + titre ; la piste lisible la plus écoutée l'emporte (l'ISRC
+désigne parfois une ancienne édition). Les chansons s'affichent comme les
+pistes d'un album (même composant : lecture, popularité Deezer, durée) et
+se lisent dans le lecteur persistant.
+
+Les boutons « Écouter l'album en entier » et « Écouter sur Deezer » de la
+section disparaissent : le lecteur persistant s'en charge.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
+---
+ contracts/api/v2/openapi.json                 |  79 +++++
+ internal/apiv2/sffs_soundtrack.go             |  38 ++-
+ internal/soundtrack/tunefind.go               | 309 ++++++++++++++++++
+ web/src/pages/ItemDetail/EpisodeContent.tsx   |   2 +
+ web/src/pages/ItemDetail/MovieContent.tsx     |   2 +-
+ web/src/pages/ItemDetail/SeriesContent.tsx    |   2 +-
+ .../components/SoundtrackSection.tsx          | 279 +++++++++++-----
+ 7 files changed, 626 insertions(+), 85 deletions(-)
+ create mode 100644 internal/soundtrack/tunefind.go
+
+diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
+index 39912ee39..5cd642eb1 100644
+--- a/contracts/api/v2/openapi.json
++++ b/contracts/api/v2/openapi.json
+@@ -61638,6 +61638,13 @@
+             "description": "The server streams whole Deezer tracks",
+             "type": "boolean"
+           },
++          "scene_songs": {
++            "description": "Songs heard in the film or the episode (Tunefind API, when configured)",
++            "items": {
++              "$ref": "#/components/schemas/SffsSoundtrackSceneSong"
++            },
++            "type": "array"
++          },
+           "tunefind_url": {
+             "type": "string"
+           }
+@@ -61687,6 +61694,53 @@
+         ],
+         "type": "object"
+       },
++      "SffsSoundtrackSceneSong": {
++        "additionalProperties": false,
++        "properties": {
++          "album": {
++            "type": "string"
++          },
++          "artist": {
++            "type": "string"
++          },
++          "deezer_id": {
++            "description": "Deezer track found by ISRC; GET /sffs/soundtrack/stream/{deezer_id} plays it",
++            "format": "int64",
++            "type": "integer"
++          },
++          "duration": {
++            "format": "int64",
++            "type": "integer"
++          },
++          "isrc": {
++            "type": "string"
++          },
++          "link": {
++            "description": "The song on Tunefind",
++            "type": "string"
++          },
++          "preview": {
++            "type": "string"
++          },
++          "rank": {
++            "description": "Deezer popularity score of the matched track",
++            "format": "int64",
++            "type": "integer"
++          },
++          "scene": {
++            "description": "Where the song plays, as Tunefind describes the scene",
++            "type": "string"
++          },
++          "title": {
++            "type": "string"
++          }
++        },
++        "required": [
++          "title",
++          "artist"
++        ],
++        "type": "object"
++      },
+       "SffsSoundtrackTrack": {
+         "additionalProperties": false,
+         "properties": {
+@@ -258647,6 +258701,31 @@
+               ],
+               "type": "string"
+             }
++          },
++          {
++            "description": "TMDB ID of the film or the series, for Tunefind",
++            "explode": false,
++            "in": "query",
++            "name": "tmdb_id",
++            "schema": {
++              "description": "TMDB ID of the film or the series, for Tunefind",
++              "format": "int64",
++              "minimum": 0,
++              "type": "integer"
++            }
++          },
++          {
++            "description": "Episode number within season, for an episode's Tunefind songs",
++            "explode": false,
++            "in": "query",
++            "name": "episode",
++            "schema": {
++              "description": "Episode number within season, for an episode's Tunefind songs",
++              "format": "int64",
++              "maximum": 10000,
++              "minimum": 0,
++              "type": "integer"
++            }
+           }
+         ],
+         "responses": {
+diff --git a/internal/apiv2/sffs_soundtrack.go b/internal/apiv2/sffs_soundtrack.go
+index bbefcfe22..9d8ebbb0a 100644
+--- a/internal/apiv2/sffs_soundtrack.go
++++ b/internal/apiv2/sffs_soundtrack.go
+@@ -26,6 +26,8 @@ type SffsSoundtrackInput struct {
+ 	Year          int    `query:"year" minimum:"0" maximum:"3000" doc:"Release year; the season's year for a season or an episode"`
+ 	Season        int    `query:"season" minimum:"0" maximum:"500" doc:"Season number; 0 for a film or a whole series"`
+ 	Kind          string `query:"kind" enum:"movie,show" doc:"movie (default) or show, for the Tunefind page link"`
++	TMDBID        int    `query:"tmdb_id" minimum:"0" doc:"TMDB ID of the film or the series, for Tunefind"`
++	Episode       int    `query:"episode" minimum:"0" maximum:"10000" doc:"Episode number within season, for an episode's Tunefind songs"`
+ }
+ 
+ // SffsSoundtrackTrack is one soundtrack album track. The API keeps its own
+@@ -51,11 +53,26 @@ type SffsSoundtrackAlbum struct {
+ 	Tracks []SffsSoundtrackTrack `json:"tracks"`
+ }
+ 
++// SffsSoundtrackSceneSong is a song heard in the film or the episode (Tunefind).
++type SffsSoundtrackSceneSong struct {
++	Title    string `json:"title"`
++	Artist   string `json:"artist"`
++	Album    string `json:"album,omitempty"`
++	Scene    string `json:"scene,omitempty" doc:"Where the song plays, as Tunefind describes the scene"`
++	ISRC     string `json:"isrc,omitempty"`
++	DeezerID int64  `json:"deezer_id,omitempty" doc:"Deezer track found by ISRC; GET /sffs/soundtrack/stream/{deezer_id} plays it"`
++	Duration int    `json:"duration,omitempty"`
++	Preview  string `json:"preview,omitempty"`
++	Rank     int64  `json:"rank,omitempty" doc:"Deezer popularity score of the matched track"`
++	Link     string `json:"link,omitempty" doc:"The song on Tunefind"`
++}
++
+ // SffsSoundtrack is the soundtrack panel of a detail page.
+ type SffsSoundtrack struct {
+-	TunefindURL  string               `json:"tunefind_url"`
+-	FullPlayback bool                 `json:"full_playback" doc:"The server streams whole Deezer tracks"`
+-	Album        *SffsSoundtrackAlbum `json:"album,omitempty" doc:"Absent when no soundtrack album is found"`
++	TunefindURL  string                    `json:"tunefind_url"`
++	FullPlayback bool                      `json:"full_playback" doc:"The server streams whole Deezer tracks"`
++	SceneSongs   []SffsSoundtrackSceneSong `json:"scene_songs,omitempty" doc:"Songs heard in the film or the episode (Tunefind API, when configured)"`
++	Album        *SffsSoundtrackAlbum      `json:"album,omitempty" doc:"Absent when no soundtrack album is found"`
+ }
+ 
+ // SffsSoundtrackOutput wraps SffsSoundtrack.
+@@ -66,6 +83,8 @@ var (
+ 	// sffsSoundtrackStreamer lit les pistes Deezer complètes avec la session
+ 	// Deezer du serveur (fichier SFFS_DEEZER_ARL_FILE) ; nil sans session.
+ 	sffsSoundtrackStreamer = soundtrack.NewDeezerStreamerFromEnv()
++	// sffsTunefind lit l'API Tunefind (fichier SFFS_TUNEFIND_FILE) ; nil sans accès.
++	sffsTunefind = soundtrack.NewTunefindFromEnv()
+ )
+ 
+ func registerSffsSoundtrack(reg *Registry) {
+@@ -74,6 +93,19 @@ func registerSffsSoundtrack(reg *Registry) {
+ 		func(ctx context.Context, in *SffsSoundtrackInput) (*SffsSoundtrackOutput, error) {
+ 			title := strings.TrimSpace(in.Title)
+ 			out := &SffsSoundtrackOutput{Body: SffsSoundtrack{TunefindURL: soundtrack.TunefindURL([]string{in.OriginalTitle, title}, in.Kind == "show", in.Year, in.Season), FullPlayback: sffsSoundtrackStreamer != nil}}
++			if in.TMDBID > 0 && sffsTunefind != nil {
++				q := soundtrack.TunefindQuery{Show: in.Kind == "show", TMDBID: in.TMDBID, Season: in.Season, Episode: in.Episode}
++				if tf, err := sffsTunefind.Lookup(ctx, q); err != nil {
++					slog.WarnContext(ctx, "sffs: Tunefind indisponible", "component", "api", "error", err)
++				} else if tf != nil {
++					if tf.URL != "" {
++						out.Body.TunefindURL = tf.URL
++					}
++					for _, sg := range tf.Songs {
++						out.Body.SceneSongs = append(out.Body.SceneSongs, SffsSoundtrackSceneSong(sg))
++					}
++				}
++			}
+ 			album, err := sffsSoundtrackFinder.Find(ctx, soundtrack.Query{Titles: []string{in.OriginalTitle, title}, Year: in.Year, Season: in.Season})
+ 			if err != nil {
+ 				slog.WarnContext(ctx, "sffs: bande originale indisponible", "component", "api", "error", err)
+diff --git a/internal/soundtrack/tunefind.go b/internal/soundtrack/tunefind.go
+new file mode 100644
+index 000000000..7f46ec0bc
+--- /dev/null
++++ b/internal/soundtrack/tunefind.go
+@@ -0,0 +1,309 @@
++package soundtrack
++
++// Tunefind API (https://tunefind.readme.io) : chansons entendues dans un film
++// ou un épisode, avec la scène, trouvées par l'identifiant TMDB. Les
++// identifiants (fichier JSON {"endpoint","username","password"}) sont lus dans
++// SFFS_TUNEFIND_FILE. Les conditions de l'API interdisent de garder ses
++// données plus de 24 h : le cache, en mémoire seulement, les garde 12 h.
++// Chaque chanson est rapprochée de sa piste Deezer par son ISRC, pour la
++// lecture.
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"net/http"
++	"net/url"
++	"os"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++)
++
++// SceneSong is a song heard in a film or an episode.
++type SceneSong struct {
++	Title    string `json:"title"`
++	Artist   string `json:"artist"`
++	Album    string `json:"album,omitempty"`
++	Scene    string `json:"scene,omitempty"`
++	ISRC     string `json:"isrc,omitempty"`
++	DeezerID int64  `json:"deezer_id,omitempty"`
++	Duration int    `json:"duration,omitempty"`
++	Preview  string `json:"preview,omitempty"`
++	Rank     int64  `json:"rank,omitempty"` // popularité Deezer
++	Link     string `json:"link,omitempty"` // la chanson sur Tunefind
++}
++
++// TunefindResult is what Tunefind knows of a film, a series or an episode.
++type TunefindResult struct {
++	URL   string      `json:"url"`
++	Songs []SceneSong `json:"songs"`
++}
++
++// TunefindQuery names a work by its TMDB ID: a film, a series, or (Season
++// and Episode set) one of its episodes. A season without an episode names the
++// season page (Tunefind lists songs per episode only).
++type TunefindQuery struct {
++	Show    bool
++	TMDBID  int
++	Season  int
++	Episode int
++}
++
++func (q TunefindQuery) path() string {
++	if !q.Show {
++		return "/movie/" + strconv.Itoa(q.TMDBID)
++	}
++	p := "/show/" + strconv.Itoa(q.TMDBID)
++	if q.Season > 0 {
++		p += "/season-" + strconv.Itoa(q.Season)
++		if q.Episode > 0 {
++			p += "/" + strconv.Itoa(q.Episode)
++		}
++	}
++	return p
++}
++
++// Tunefind is the Tunefind API client.
++type Tunefind struct {
++	base, user, pass string
++	HTTP             *http.Client
++	DeezerBase       string
++	TTL              time.Duration
++
++	mu    sync.Mutex
++	cache map[string]tfEntry
++	sem   chan struct{}
++}
++
++type tfEntry struct {
++	at  time.Time
++	res *TunefindResult
++}
++
++// NewTunefindFromEnv reads SFFS_TUNEFIND_FILE; nil when it is not configured.
++func NewTunefindFromEnv() *Tunefind {
++	path := strings.TrimSpace(os.Getenv("SFFS_TUNEFIND_FILE"))
++	if path == "" {
++		return nil
++	}
++	b, err := os.ReadFile(path)
++	if err != nil {
++		return nil
++	}
++	var c struct{ Endpoint, Username, Password string }
++	if json.Unmarshal(b, &c) != nil || c.Endpoint == "" || c.Username == "" || c.Password == "" {
++		return nil
++	}
++	base := strings.TrimSpace(c.Endpoint)
++	if !strings.HasPrefix(base, "https://") {
++		base = "https://" + base + ".api.tunefind.com/api/v2"
++	}
++	return &Tunefind{base: strings.TrimRight(base, "/"), user: c.Username, pass: c.Password,
++		HTTP: &http.Client{Timeout: 20 * time.Second}, DeezerBase: "https://api.deezer.com", TTL: 12 * time.Hour,
++		cache: map[string]tfEntry{}, sem: make(chan struct{}, 2)}
++}
++
++var errTunefindNotFound = errors.New("tunefind: not found")
++
++// Lookup returns Tunefind's page and songs for the work; nil when Tunefind
++// does not know it. Answers, empty ones included, are cached for TTL.
++func (t *Tunefind) Lookup(ctx context.Context, q TunefindQuery) (*TunefindResult, error) {
++	if t == nil || q.TMDBID <= 0 {
++		return nil, nil
++	}
++	k := q.path()
++	t.mu.Lock()
++	if e, ok := t.cache[k]; ok && time.Since(e.at) < t.TTL {
++		t.mu.Unlock()
++		return e.res, nil
++	}
++	t.mu.Unlock()
++	select {
++	case t.sem <- struct{}{}:
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	}
++	defer func() { <-t.sem }()
++
++	res, err := t.fetch(ctx, q)
++	if errors.Is(err, errTunefindNotFound) {
++		res, err = nil, nil
++	}
++	if err != nil {
++		return nil, err
++	}
++	t.mu.Lock()
++	now := time.Now()
++	for key, e := range t.cache {
++		if now.Sub(e.at) >= t.TTL {
++			delete(t.cache, key)
++		}
++	}
++	t.cache[k] = tfEntry{at: now, res: res}
++	t.mu.Unlock()
++	return res, nil
++}
++
++type tfSong struct {
++	ID     int64                 `json:"id"`
++	Name   string                `json:"name"`
++	Album  string                `json:"album"`
++	URL    string                `json:"tunefind_url"`
++	Artist struct{ Name string } `json:"artist"`
++	Stores []struct {
++		ISRC string `json:"song_isrc"`
++	} `json:"stores"`
++	Appearance struct {
++		Scene      string `json:"scene"`
++		Confidence string `json:"confidence"`
++	} `json:"appearance"`
++}
++
++func (t *Tunefind) fetch(ctx context.Context, q TunefindQuery) (*TunefindResult, error) {
++	var body struct {
++		URL       string   `json:"tunefind_url"`
++		Songs     []tfSong `json:"songs"`
++		ThemeSong *tfSong  `json:"theme_song"`
++	}
++	if err := t.get(ctx, q.path()+"?id-type=tmdb", &body); err != nil {
++		return nil, err
++	}
++	songs := body.Songs
++	if len(songs) == 0 && body.ThemeSong != nil && body.ThemeSong.Name != "" {
++		// Page d'une série : son générique.
++		ts := *body.ThemeSong
++		ts.Appearance.Scene = "Générique"
++		songs = []tfSong{ts}
++	}
++	res := &TunefindResult{URL: body.URL, Songs: make([]SceneSong, 0, len(songs))}
++	for _, s := range songs {
++		song := SceneSong{Title: s.Name, Artist: s.Artist.Name, Album: s.Album, Scene: strings.TrimSpace(s.Appearance.Scene), Link: s.URL}
++		for _, st := range s.Stores {
++			if st.ISRC != "" {
++				song.ISRC = st.ISRC
++				break
++			}
++		}
++		res.Songs = append(res.Songs, song)
++	}
++	t.matchDeezer(ctx, res.Songs)
++	return res, nil
++}
++
++// matchDeezer finds each song's Deezer track (four at a time): by ISRC
++// first, else by a search on the artist and the title.
++func (t *Tunefind) matchDeezer(ctx context.Context, songs []SceneSong) {
++	var wg sync.WaitGroup
++	sem := make(chan struct{}, 4)
++	for i := range songs {
++		wg.Add(1)
++		sem <- struct{}{}
++		go func(s *SceneSong) {
++			defer func() { <-sem; wg.Done() }()
++			// Candidats : la piste de l'ISRC et les résultats de recherche
++			// dont le titre et l'artiste correspondent ; la plus écoutée des
++			// pistes lisibles l'emporte (l'ISRC pointe parfois vers une
++			// ancienne édition peu écoutée).
++			var cands []dzFound
++			var tr dzFound
++			if s.ISRC != "" && t.deezerGet(ctx, "/track/isrc:"+url.PathEscape(s.ISRC), &tr) && tr.ID > 0 && tr.Readable {
++				cands = append(cands, tr)
++			}
++			var found struct {
++				Data []dzFound `json:"data"`
++			}
++			q := `artist:"` + s.Artist + `" track:"` + s.Title + `"`
++			if s.Artist == "" {
++				q = s.Title
++			}
++			if t.deezerGet(ctx, "/search/track?limit=10&q="+url.QueryEscape(q), &found) {
++				if m := bestDeezerMatch(found.Data, s.Title, s.Artist); m != nil {
++					cands = append(cands, *m)
++				}
++			}
++			var best *dzFound
++			for i := range cands {
++				if best == nil || cands[i].Rank > best.Rank {
++					best = &cands[i]
++				}
++			}
++			if best != nil {
++				s.DeezerID, s.Duration, s.Preview, s.Rank = best.ID, best.Duration, best.Preview, best.Rank
++			}
++		}(&songs[i])
++	}
++	wg.Wait()
++}
++
++type dzFound struct {
++	ID       int64    `json:"id"`
++	Title    string   `json:"title"`
++	Duration int      `json:"duration"`
++	Preview  string   `json:"preview"`
++	Rank     int64    `json:"rank"`
++	Readable bool     `json:"readable"`
++	Artist   dzArtist `json:"artist"`
++}
++
++// bestDeezerMatch keeps a search result whose title matches the song's (the
++// version suffix aside) and, when the song names one, whose artist matches;
++// the most popular of them.
++func bestDeezerMatch(results []dzFound, title, artist string) *dzFound {
++	ft, fa := fold(title), fold(artist)
++	var best *dzFound
++	for i := range results {
++		r := &results[i]
++		if !r.Readable {
++			continue
++		}
++		rt := fold(r.Title)
++		if rt != ft && !strings.HasPrefix(rt, ft+" ") {
++			continue
++		}
++		ra := fold(r.Artist.Name)
++		if fa != "" && !strings.Contains(fa, ra) && !strings.Contains(ra, fa) {
++			continue
++		}
++		if best == nil || r.Rank > best.Rank {
++			best = r
++		}
++	}
++	return best
++}
++
++func (t *Tunefind) deezerGet(ctx context.Context, path string, out any) bool {
++	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.DeezerBase+path, nil)
++	if err != nil {
++		return false
++	}
++	res, err := t.HTTP.Do(req)
++	if err != nil {
++		return false
++	}
++	defer res.Body.Close()
++	return res.StatusCode == http.StatusOK && json.NewDecoder(res.Body).Decode(out) == nil
++}
++
++func (t *Tunefind) get(ctx context.Context, path string, out any) error {
++	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.base+path, nil)
++	if err != nil {
++		return err
++	}
++	req.SetBasicAuth(t.user, t.pass)
++	req.Header.Set("Accept", "application/json")
++	res, err := t.HTTP.Do(req)
++	if err != nil {
++		return fmt.Errorf("tunefind: %s", strings.ReplaceAll(err.Error(), t.pass, "[mot de passe]"))
++	}
++	defer res.Body.Close()
++	switch {
++	case res.StatusCode == http.StatusNotFound:
++		return errTunefindNotFound
++	case res.StatusCode != http.StatusOK:
++		return fmt.Errorf("tunefind: HTTP %d", res.StatusCode)
++	}
++	return json.NewDecoder(res.Body).Decode(out)
++}
+diff --git a/web/src/pages/ItemDetail/EpisodeContent.tsx b/web/src/pages/ItemDetail/EpisodeContent.tsx
+index ff83a2139..3731cb0ae 100644
+--- a/web/src/pages/ItemDetail/EpisodeContent.tsx
++++ b/web/src/pages/ItemDetail/EpisodeContent.tsx
+@@ -559,6 +559,8 @@ export default function EpisodeContent({
+             year={item.air_date?.slice(0, 4)}
+             season={item.season_number ?? undefined}
+             kind="show"
++            tmdbId={soundtrackSeries?.tmdb_id}
++            episode={item.episode_number ?? undefined}
+           />
+         )}
+       </div>
+diff --git a/web/src/pages/ItemDetail/MovieContent.tsx b/web/src/pages/ItemDetail/MovieContent.tsx
+index 572bcd812..027fe9ee3 100644
+--- a/web/src/pages/ItemDetail/MovieContent.tsx
++++ b/web/src/pages/ItemDetail/MovieContent.tsx
+@@ -425,7 +425,7 @@ export default function MovieContent({
+       {item.videos && item.videos.length > 0 && <TrailersSection videos={item.videos} />}
+ 
+       {/* sffs : bande originale */}
+-      <SoundtrackSection title={title} originalTitle={item.original_title} year={item.year} kind="movie" />
++      <SoundtrackSection title={title} originalTitle={item.original_title} year={item.year} kind="movie" tmdbId={item.tmdb_id} />
+ 
+       <MovieBoxSetRow contentId={item.content_id} libraryId={libraryId} />
+ 
+diff --git a/web/src/pages/ItemDetail/SeriesContent.tsx b/web/src/pages/ItemDetail/SeriesContent.tsx
+index ce4c6edba..4401f75f2 100644
+--- a/web/src/pages/ItemDetail/SeriesContent.tsx
++++ b/web/src/pages/ItemDetail/SeriesContent.tsx
+@@ -364,7 +364,7 @@ export default function SeriesContent({
+       {item.videos && item.videos.length > 0 && <TrailersSection videos={item.videos} />}
+ 
+       {/* sffs : bande originale */}
+-      <SoundtrackSection title={title} originalTitle={item.original_title} year={firstYear} kind="show" />
++      <SoundtrackSection title={title} originalTitle={item.original_title} year={firstYear} kind="show" tmdbId={item.tmdb_id} />
+ 
+       {((item.cast?.length ?? 0) > 0 || crewGroups.some((g) => g.members.length > 0)) && (
+         <DetailSection title={t("web.detail.sections.castAndCrew")}>
+diff --git a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+index 6395003b6..9f47b130a 100644
+--- a/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
++++ b/web/src/pages/ItemDetail/components/SoundtrackSection.tsx
+@@ -29,10 +29,24 @@ interface SoundtrackAlbum {
+   tracks: SoundtrackTrack[];
+ }
+ 
++// Chanson entendue dans le film ou l'épisode (API Tunefind).
++interface SceneSong {
++  title: string;
++  artist: string;
++  album?: string;
++  scene?: string;
++  deezer_id?: number;
++  duration?: number;
++  preview?: string;
++  rank?: number;
++  link?: string;
++}
++
+ interface SoundtrackResponse {
+   tunefind_url: string;
+   full_playback?: boolean;
+   album?: SoundtrackAlbum | null;
++  scene_songs?: SceneSong[];
+ }
+ 
+ interface SoundtrackSectionProps {
+@@ -42,6 +56,9 @@ interface SoundtrackSectionProps {
+   season?: number;
+   // show : série ou épisode (lien Tunefind /show/…), sinon film.
+   kind?: "movie" | "show";
++  // Identifiant TMDB du film ou de la série, et numéro d'épisode (Tunefind).
++  tmdbId?: string | number;
++  episode?: number;
+ }
+ 
+ const COLLAPSED_TRACKS = 10;
+@@ -84,13 +101,119 @@ function duration(s: number): string {
+   return `${m}:${String(s % 60).padStart(2, "0")}`;
+ }
+ 
+-export default function SoundtrackSection({ title, originalTitle, year, season, kind }: SoundtrackSectionProps) {
++interface TrackRow {
++  title: string;
++  artist: string;
++  duration: number;
++  rank?: number;
++  /** Scène où la chanson passe (Tunefind). */
++  scene?: string;
++  playable: boolean;
++  /** Le morceau se lit en entier (sinon extrait). */
++  full: boolean;
++}
++
++// Pistes d'un album ou chansons entendues : même présentation (numéro,
++// lecture, titre et artiste, popularité Deezer, durée), repliée à 10 lignes.
++function TrackRows({
++  rows,
++  mainArtist,
++  playing,
++  preview,
++  onToggle,
++  popularityLabel,
++}: {
++  rows: TrackRow[];
++  mainArtist?: string;
++  playing: number | null;
++  preview: boolean;
++  onToggle: (i: number) => void;
++  popularityLabel: string;
++}) {
++  const [expanded, setExpanded] = useState(false);
++  // Les plus écoutés sur Deezer : les 3 premiers (2 pour 5 lignes ou moins).
++  const ranks = rows.map((t) => t.rank ?? 0).filter((r) => r > 0);
++  const minRank = ranks.length ? Math.min(...ranks) : 0;
++  const maxRank = ranks.length ? Math.max(...ranks) : 0;
++  const topCount = rows.length > 5 ? 3 : rows.length > 2 ? 2 : 0;
++  const topRanks = new Set([...ranks].sort((a, b) => b - a).slice(0, topCount));
++  const shown = expanded ? rows : rows.slice(0, COLLAPSED_TRACKS);
++  const topLabel = `Parmi les plus écoutés ${popularityLabel} sur Deezer`;
++  return (
++    <>
++      <ol className="mt-3 divide-y divide-white/5">
++        {shown.map((t, i) => (
++          <li
++            key={`${i}-${t.title}`}
++            className={`flex items-center gap-3 py-1.5 text-sm ${playing === i ? "text-primary" : ""}`}
++          >
++            <span className="text-muted-foreground w-6 text-end tabular-nums">{i + 1}</span>
++            {t.playable ? (
++              <button
++                type="button"
++                onClick={() => onToggle(i)}
++                className="hover:bg-muted inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
++                aria-label={
++                  playing === i ? `Pause : ${t.title}` : t.full ? `Écouter : ${t.title}` : `Écouter un extrait : ${t.title}`
++                }
++              >
++                {playing === i ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
++              </button>
++            ) : (
++              <span className="h-7 w-7 shrink-0" title="Introuvable sur Deezer" />
++            )}
++            <span className="min-w-0 flex-1">
++              <span className="block truncate">
++                {t.title}
++                {t.artist && t.artist !== mainArtist && <span className="text-muted-foreground"> · {t.artist}</span>}
++              </span>
++              {t.scene && <span className="text-muted-foreground block truncate text-xs" title={t.scene}>{t.scene}</span>}
++            </span>
++            {playing === i && preview && <span className="text-muted-foreground text-xs">extrait</span>}
++            {t.rank !== undefined && t.rank > 0 && topRanks.has(t.rank) && (
++              <span title={topLabel} className="inline-flex shrink-0">
++                <Flame className="h-3.5 w-3.5 text-orange-400" aria-label={topLabel} />
++              </span>
++            )}
++            {t.rank !== undefined && t.rank > 0 && ranks.length > 1 && (
++              <span title={`Popularité sur Deezer : ${popularityLevel(t.rank, minRank, maxRank)}/5`}>
++                <PopularityBars level={popularityLevel(t.rank, minRank, maxRank)} />
++              </span>
++            )}
++            <span className="text-muted-foreground tabular-nums">{t.duration > 0 ? duration(t.duration) : ""}</span>
++          </li>
++        ))}
++      </ol>
++      {rows.length > COLLAPSED_TRACKS && (
++        <button
++          type="button"
++          onClick={() => setExpanded(!expanded)}
++          className="text-muted-foreground hover:text-foreground mt-2 text-sm underline"
++        >
++          {expanded ? "Moins de pistes" : `Voir les ${rows.length} pistes`}
++        </button>
++      )}
++    </>
++  );
++}
++
++export default function SoundtrackSection({
++  title,
++  originalTitle,
++  year,
++  season,
++  kind,
++  tmdbId,
++  episode,
++}: SoundtrackSectionProps) {
+   const y = year ? String(year).slice(0, 4) : "";
+   const q: Record<string, string> = { title };
+   if (originalTitle && originalTitle !== title) q.original_title = originalTitle;
+   if (y && /^\d{4}$/.test(y)) q.year = y;
+   if (season && season > 0) q.season = String(season);
+   if (kind === "show") q.kind = "show";
++  if (tmdbId && Number(tmdbId) > 0) q.tmdb_id = String(Number(tmdbId));
++  if (episode && episode > 0) q.episode = String(episode);
+ 
+   const { data } = useQuery({
+     queryKey: ["sffs-soundtrack", q],
+@@ -101,7 +224,6 @@ export default function SoundtrackSection({ title, originalTitle, year, season,
+   });
+ 
+   const player = useSoundtrackPlayer();
+-  const [expanded, setExpanded] = useState(false);
+ 
+   if (!data) return null;
+   const album = data.album ?? null;
+@@ -129,6 +251,34 @@ export default function SoundtrackSection({ title, originalTitle, year, season,
+       }
+     : null;
+   const thisAlbum = !!queue && player.album?.key === queue.key;
++  // Les chansons entendues (Tunefind) forment une deuxième file du lecteur.
++  const sceneSongs = data.scene_songs ?? [];
++  const sceneQueue: SoundtrackQueueAlbum | null = sceneSongs.length
++    ? {
++        key: `tunefind:${data.tunefind_url}`,
++        title: `Chansons entendues · ${title}${season && season > 0 ? ` · S${season}${episode ? `E${episode}` : ""}` : ""}`,
++        artist: "Tunefind",
++        cover: album?.cover,
++        link: data.tunefind_url,
++        fullPlayback: data.full_playback === true,
++        tracks: sceneSongs.map((s) => ({
++          title: s.title,
++          artist: s.artist,
++          duration: s.duration ?? 0,
++          preview: s.preview,
++          deezerId: s.deezer_id,
++          rank: s.rank,
++        })),
++      }
++    : null;
++  const sceneActive = !!sceneQueue && player.album?.key === sceneQueue.key;
++  const scenePlaying = sceneActive && player.playing ? player.index : null;
++  const sceneToggle = (i: number) => {
++    if (!sceneQueue) return;
++    if (scenePlaying === i) player.togglePlay();
++    else player.play(sceneQueue, i);
++  };
++  const scenePlayable = (s: SceneSong) => (data.full_playback === true && !!s.deezer_id) || !!s.preview;
+   // Index de la piste en cours de lecture dans cet album, sinon null.
+   const playing = thisAlbum && player.playing ? player.index : null;
+   const full = !player.preview;
+@@ -139,16 +289,6 @@ export default function SoundtrackSection({ title, originalTitle, year, season,
+     if (playing === i) player.togglePlay();
+     else start(i);
+   };
+-  const canPlayAll = tracks.some((t) => !!fullURL(t));
+-  // Les morceaux les plus écoutés de l'album sur Deezer : les 3 premiers
+-  // (2 pour un album de 5 pistes ou moins), selon le rank Deezer.
+-  const ranks = tracks.map((t) => t.rank ?? 0).filter((r) => r > 0);
+-  const minRank = ranks.length ? Math.min(...ranks) : 0;
+-  const maxRank = ranks.length ? Math.max(...ranks) : 0;
+-  const topCount = tracks.length > 5 ? 3 : tracks.length > 2 ? 2 : 0;
+-  const topRanks = new Set([...ranks].sort((a, b) => b - a).slice(0, topCount));
+-  const shown = expanded ? tracks : tracks.slice(0, COLLAPSED_TRACKS);
+-  const link = "hover:text-foreground underline";
+ 
+   return (
+     <div>
+@@ -163,7 +303,7 @@ export default function SoundtrackSection({ title, originalTitle, year, season,
+           className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-sm"
+         >
+           <Music className="h-4 w-4" aria-hidden="true" />
+-          Chansons du film ou de l'épisode sur Tunefind
++          Voir sur Tunefind
+           <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+         </a>
+       </div>
+@@ -178,78 +318,57 @@ export default function SoundtrackSection({ title, originalTitle, year, season,
+               {album.artist}
+               {album.year ? ` · ${album.year}` : ""}
+             </p>
+-            <p className="text-muted-foreground mt-1 flex flex-wrap gap-x-4 text-sm">
+-              <a href={album.link} target="_blank" rel="noopener noreferrer" className={link}>
+-                Écouter sur {album.source}
+-              </a>
+-              {canPlayAll && (
+-                <button
+-                  type="button"
+-                  onClick={() => (playing !== null ? toggle(playing) : start(tracks.findIndex((t) => !!fullURL(t))))}
+-                  className={link}
+-                >
+-                  {playing !== null ? "Mettre en pause" : "Écouter l'album en entier"}
+-                </button>
+-              )}
+-            </p>
+-            <ol className="mt-3 divide-y divide-white/5">
+-              {shown.map((t, i) => (
+-                <li
+-                  key={`${i}-${t.title}`}
+-                  className={`flex items-center gap-3 py-1.5 text-sm ${playing === i ? "text-primary" : ""}`}
+-                >
+-                  <span className="text-muted-foreground w-6 text-end tabular-nums">{i + 1}</span>
+-                  {playable(t) ? (
+-                    <button
+-                      type="button"
+-                      onClick={() => toggle(i)}
+-                      className="hover:bg-muted inline-flex h-7 w-7 items-center justify-center rounded-full"
+-                      aria-label={
+-                        playing === i
+-                          ? `Pause : ${t.title}`
+-                          : fullURL(t)
+-                            ? `Écouter : ${t.title}`
+-                            : `Écouter un extrait : ${t.title}`
+-                      }
+-                    >
+-                      {playing === i ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+-                    </button>
+-                  ) : (
+-                    <span className="h-7 w-7" />
+-                  )}
+-                  <span className="min-w-0 flex-1 truncate">
+-                    {t.title}
+-                    {t.artist && t.artist !== album.artist && <span className="text-muted-foreground"> · {t.artist}</span>}
+-                  </span>
+-                  {playing === i && !full && <span className="text-muted-foreground text-xs">extrait</span>}
+-                  {t.rank !== undefined && t.rank > 0 && topRanks.has(t.rank) && (
+-                    <span title="Parmi les plus écoutés de l'album sur Deezer" className="inline-flex shrink-0">
+-                      <Flame className="h-3.5 w-3.5 text-orange-400" aria-label="Parmi les plus écoutés de l'album sur Deezer" />
+-                    </span>
+-                  )}
+-                  {t.rank !== undefined && t.rank > 0 && ranks.length > 1 && (
+-                    <span title={`Popularité sur Deezer : ${popularityLevel(t.rank, minRank, maxRank)}/5`}>
+-                      <PopularityBars level={popularityLevel(t.rank, minRank, maxRank)} />
+-                    </span>
+-                  )}
+-                  <span className="text-muted-foreground tabular-nums">{duration(t.duration)}</span>
+-                </li>
+-              ))}
+-            </ol>
+-            {tracks.length > COLLAPSED_TRACKS && (
+-              <button
+-                type="button"
+-                onClick={() => setExpanded(!expanded)}
+-                className="text-muted-foreground hover:text-foreground mt-2 text-sm underline"
+-              >
+-                {expanded ? "Moins de pistes" : `Voir les ${tracks.length} pistes`}
+-              </button>
+-            )}
++            <TrackRows
++              rows={tracks.map((t) => ({
++                title: t.title,
++                artist: t.artist,
++                duration: t.duration,
++                rank: t.rank,
++                playable: playable(t),
++                full: fullURL(t),
++              }))}
++              mainArtist={album.artist}
++              playing={playing}
++              preview={!full}
++              onToggle={toggle}
++              popularityLabel="de l'album"
++            />
+           </div>
+         </div>
+       ) : (
+         <p className="text-muted-foreground text-sm">Aucun album de bande originale trouvé pour ce titre.</p>
+       )}
++      {sceneSongs.length > 0 && (
++        <div className="mt-8 flex flex-col gap-5 sm:flex-row">
++          <div className="bg-muted text-muted-foreground flex h-36 w-36 shrink-0 items-center justify-center rounded-md shadow">
++            <Music className="h-12 w-12" aria-hidden="true" />
++          </div>
++          <div className="min-w-0 flex-1">
++            <p className="font-medium">
++              Chansons entendues{" "}
++              {kind === "show" && !episode ? "(générique)" : episode ? "dans l'épisode" : "dans le film"}
++            </p>
++            <p className="text-muted-foreground text-sm">
++              Tunefind · {sceneSongs.length} {sceneSongs.length > 1 ? "chansons" : "chanson"}
++            </p>
++            <TrackRows
++              rows={sceneSongs.map((s) => ({
++                title: s.title,
++                artist: s.artist,
++                duration: s.duration ?? 0,
++                rank: s.rank,
++                scene: s.scene,
++                playable: scenePlayable(s),
++                full: data.full_playback === true && !!s.deezer_id,
++              }))}
++              playing={scenePlaying}
++              preview={sceneActive && player.preview}
++              onToggle={sceneToggle}
++              popularityLabel="de ces chansons"
++            />
++          </div>
++        </div>
++      )}
+     </div>
+   );
+ }
+-- 
+2.56.1
+
