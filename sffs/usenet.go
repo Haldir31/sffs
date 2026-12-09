@@ -293,11 +293,26 @@ func (s *usenetSvc) load() {
 	}
 	s.refs = map[string]*usenetRef{}
 	s.byKey = map[gateKey][]*usenetRef{}
+	dropped := 0
 	for _, r := range s.st.Refs {
+		if !r.Series && looksLikeEpisode(r.Name) {
+			dropped++
+			continue
+		}
 		s.indexLocked(r)
 	}
 	s.st.Refs = nil
+	if dropped > 0 {
+		s.dirty = true
+		log.Printf("usenet : %d épisodes rangés comme films retirés", dropped)
+	}
 }
+
+var reEpisodeName = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s\d{1,2}[ ._-]?e\d{1,3}(?:[^0-9]|$)|(?:^|[._ -])s\d{1,2}(?:[._ -]|$)`)
+
+// looksLikeEpisode : nom de release d'épisode (S01E02) ou de saison (S01).
+// La forme 1x02 n'est pas retenue : « 5.1x264 » la contient.
+func looksLikeEpisode(name string) bool { return reEpisodeName.MatchString(name) }
 
 func (s *usenetSvc) indexLocked(r *usenetRef) bool {
 	k := r.key()
@@ -690,6 +705,11 @@ func (s *usenetSvc) refOf(ix usenetIndexer, it nzbItem, series bool) *usenetRef 
 		r.Title, r.Year = t, attrInt(a["imdbyear"])
 	} else if m := reNameYear.FindStringSubmatch(name); m != nil {
 		r.Title, r.Year = strings.TrimSpace(strings.NewReplacer(".", " ", "_", " ").Replace(m[1])), attrInt(m[2])
+	}
+	if !series && looksLikeEpisode(name) {
+		// Épisode ou saison publié en catégorie film : l'identifiant TMDB est
+		// souvent celui d'un film homonyme, le flux séries l'apporte correctement.
+		return nil
 	}
 	if series {
 		r.Season, r.Episode = attrInt(a["season"]), attrInt(a["episode"])

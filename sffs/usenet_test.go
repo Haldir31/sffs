@@ -207,3 +207,19 @@ func TestUsenetSubstitute(t *testing.T) {
 		t.Fatalf("aucune remplaçante attendue : %+v", got)
 	}
 }
+
+func TestLooksLikeEpisode(t *testing.T) {
+	for name, want := range map[string]bool{
+		"Blood.Coast.S02E04.1080p.AV1.10bit-MeGusta":                     true,
+		"Lupin.S01.German.EAC3.5.1.DL.2160p.NetflixUHD.DV.HDR.HEVC-4SF":  true,
+		"The Little Mermaid.S01E03.TRUEFRENCH.1080p.WEB.H265-FTMVHD.mkv": true,
+		"Under.Her.Control.2022.MULTi.VFF.1080p.WEB.DDP.5.1x264-VROOMM":  false,
+		"Betes.De.Flic.2025.FRENCH.1080p.HDTV.x264-S4LVE":                false,
+		"Fight.Club.1999.MULTi.1080p.BluRay.x264-AiRLiNE":                false,
+		"Se7en.1995.MULTi.1080p.BluRay.x264":                             false,
+	} {
+		if got := looksLikeEpisode(name); got != want {
+			t.Errorf("%s : %v", name, got)
+		}
+	}
+}
