@@ -74,7 +74,7 @@ func (f *fakePlex) handler(t *testing.T) http.Handler {
 func setup(t *testing.T) (*provider, *fakePlex) {
 	f := &fakePlex{tokens: map[string]plexUser{
 		"own":   {ID: 1, UUID: "o1", Username: "owner"},
-		"tfr":   {ID: 10, UUID: "f1", Username: "ami", FriendlyName: "Ami", Email: "a@x", Thumb: "https://plex.tv/u/a.png"},
+		"tfr":   {ID: 10, UUID: "f1", Username: "ami", FriendlyName: "Ami", Email: "a@x", Thumb: "https://plex.tv/u/a.png", Confirmed: true},
 		"tsh":   {ID: 20, UUID: "s2", Username: "partage"},
 		"thome": {ID: 30, UUID: "h3", Username: "foyer"},
 		"tno":   {ID: 99, UUID: "x9", Username: "inconnu"},
@@ -119,6 +119,13 @@ func TestSignInAllowed(t *testing.T) {
 	res := signIn(t, p, f, "tfr")
 	if res.GetDisplayName() != "Ami" || res.GetUsername() != "ami" || res.GetPictureUrl() == "" || res.GetRefreshState().AsMap()["plex_token"] != "tfr" {
 		t.Fatalf("identité: %+v", res)
+	}
+	if res.EmailVerified == nil || !*res.EmailVerified {
+		t.Fatalf("e-mail confirmé par Plex non transmis: %+v", res)
+	}
+	// E-mail non confirmé chez Plex : pas vérifié.
+	if res := signIn(t, p, f, "tsh"); res.EmailVerified != nil {
+		t.Fatalf("e-mail non confirmé marqué vérifié: %+v", res)
 	}
 }
 

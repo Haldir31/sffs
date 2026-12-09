@@ -35,6 +35,8 @@ type plexUser struct {
 	FriendlyName string `json:"friendlyName"`
 	Email        string `json:"email"`
 	Thumb        string `json:"thumb"`
+	// Confirmed : adresse e-mail confirmée chez Plex.
+	Confirmed bool `json:"confirmed"`
 }
 
 type plexPin struct {

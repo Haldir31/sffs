@@ -259,6 +259,12 @@ func identity(u *plexUser, token string) *pluginv1.AuthenticateResponse {
 		Issuer:          "https://plex.tv",
 		Username:        u.Username,
 	}
+	// E-mail confirmé par Plex : Silo peut relier la connexion au compte existant de même
+	// adresse (réglage de correspondance par e-mail), au lieu de refuser un second compte.
+	if r.Email != "" && u.Confirmed {
+		verified := true
+		r.EmailVerified = &verified
+	}
 	if strings.HasPrefix(u.Thumb, "https://") || strings.HasPrefix(u.Thumb, "http://") {
 		r.PictureUrl = u.Thumb
 	}

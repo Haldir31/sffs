@@ -13,9 +13,9 @@ source Plex est illisible, un inconnu est refusé sans que ce soit définitif (�
 
 Construction et installation :
 
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=0.1.0" -o plugin .
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=0.2.0" -o plugin .
     # manifest.json : checksum = sha256 du binaire, puis zip manifest.json + plugin (exécutable)
-    curl -H "Authorization: Bearer <clé admin Silo>" -F "archive=@silo.auth.plex-0.1.0.zip;type=application/zip" \
+    curl -H "Authorization: Bearer <clé admin Silo>" -F "archive=@silo.auth.plex-0.2.0.zip;type=application/zip" \
       http://<silo>/api/v2/admin/plugins/uploads
 
 Puis : `PUT /api/v2/admin/plugins/installations/<id>/config` (`{"key":"plex","value":{"owner_token":…}}`)
