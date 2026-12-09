@@ -1,0 +1,280 @@
+From dffbb112847508abfd4107e4bb7c08d538ba5c40 Mon Sep 17 00:00:00 2001
+From: haldir <haldir@localhost>
+Date: Wed, 9 Dec 2026 14:54:46 +0000
+Subject: [PATCH] =?UTF-8?q?sffs=20:=20bande=20originale=20d'un=20film=20an?=
+ =?UTF-8?q?cien=20r=C3=A9=C3=A9dit=C3=A9e=20(compositeur=20TMDB)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Deezer date l'album de sa réédition numérique (Home Alone de John Williams :
+2015). Un album au titre exact, classé Films/Jeux et signé par le compositeur
+TMDB de l'œuvre sert de repli quand rien d'autre ne passe ; un remake d'un
+autre compositeur reste écarté.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
+---
+ internal/api/router.go                 |  1 +
+ internal/apiv2/sffs_soundtrack.go      | 25 ++++++++++++++++++-
+ internal/metadata/tmdb/client.go       | 17 +++++++++++++
+ internal/metadata/tmdb/types.go        |  9 ++++---
+ internal/soundtrack/soundtrack.go      | 34 ++++++++++++++++++++++++--
+ internal/soundtrack/soundtrack_test.go | 31 +++++++++++++++++++++++
+ 6 files changed, 111 insertions(+), 6 deletions(-)
+
+diff --git a/internal/api/router.go b/internal/api/router.go
+index 44b998472..83a3f083c 100644
+--- a/internal/api/router.go
++++ b/internal/api/router.go
+@@ -541,6 +541,7 @@ func newChiRouter(deps Dependencies) chi.Router {
+ 		}
+ 		deps.TMDB = tmdb.NewClient(tmdbAPIKey, tmdb.RequestsPerSecond)
+ 	}
++	apiv2.SffsSoundtrackTMDB = deps.TMDB // sffs : compositeurs de la bande originale
+ 
+ 	useBaseMiddleware(r, deps)
+ 
+diff --git a/internal/apiv2/sffs_soundtrack.go b/internal/apiv2/sffs_soundtrack.go
+index 9d8ebbb0a..be15731c2 100644
+--- a/internal/apiv2/sffs_soundtrack.go
++++ b/internal/apiv2/sffs_soundtrack.go
+@@ -16,6 +16,7 @@ import (
+ 	"github.com/danielgtaylor/huma/v2"
+ 	"github.com/go-chi/chi/v5"
+ 
++	"github.com/Silo-Server/silo-server/internal/metadata/tmdb"
+ 	"github.com/Silo-Server/silo-server/internal/soundtrack"
+ )
+ 
+@@ -85,8 +86,29 @@ var (
+ 	sffsSoundtrackStreamer = soundtrack.NewDeezerStreamerFromEnv()
+ 	// sffsTunefind lit l'API Tunefind (fichier SFFS_TUNEFIND_FILE) ; nil sans accès.
+ 	sffsTunefind = soundtrack.NewTunefindFromEnv()
++	// SffsSoundtrackTMDB donne les compositeurs d'une œuvre (client TMDB du
++	// serveur, posé au démarrage du routeur) ; nil sans TMDB.
++	SffsSoundtrackTMDB interface {
++		GetMediaDetail(ctx context.Context, mediaType string, id int) (*tmdb.MediaDetail, error)
++	}
+ )
+ 
++// sffsSoundtrackComposers : compositeurs TMDB de l'œuvre, vide en cas d'échec.
++func sffsSoundtrackComposers(ctx context.Context, kind string, id int) []string {
++	if id <= 0 || SffsSoundtrackTMDB == nil {
++		return nil
++	}
++	mt := "movie"
++	if kind == "show" {
++		mt = "tv"
++	}
++	d, err := SffsSoundtrackTMDB.GetMediaDetail(ctx, mt, id)
++	if err != nil || d == nil {
++		return nil
++	}
++	return d.Composers
++}
++
+ func registerSffsSoundtrack(reg *Registry) {
+ 	Register(reg, Operation{Operation: humaOp(http.MethodGet, Prefix+"/sffs/soundtrack", "getSffsSoundtrack", "catalog",
+ 		"Soundtrack album (Deezer) and Tunefind search link for a film, a series or a season."), Class: ClassAuthenticated},
+@@ -106,7 +128,8 @@ func registerSffsSoundtrack(reg *Registry) {
+ 					}
+ 				}
+ 			}
+-			album, err := sffsSoundtrackFinder.Find(ctx, soundtrack.Query{Titles: []string{in.OriginalTitle, title}, Year: in.Year, Season: in.Season})
++			album, err := sffsSoundtrackFinder.Find(ctx, soundtrack.Query{Titles: []string{in.OriginalTitle, title}, Year: in.Year, Season: in.Season,
++				Composers: sffsSoundtrackComposers(ctx, in.Kind, in.TMDBID)})
+ 			if err != nil {
+ 				slog.WarnContext(ctx, "sffs: bande originale indisponible", "component", "api", "error", err)
+ 				return out, nil
+diff --git a/internal/metadata/tmdb/client.go b/internal/metadata/tmdb/client.go
+index ea2012289..97d4e33d6 100644
+--- a/internal/metadata/tmdb/client.go
++++ b/internal/metadata/tmdb/client.go
+@@ -1163,6 +1163,7 @@ func cloneMediaDetail(detail *MediaDetail) *MediaDetail {
+ 	cloned.Seasons = slices.Clone(detail.Seasons)
+ 	cloned.Cast = slices.Clone(detail.Cast)
+ 	cloned.Creators = slices.Clone(detail.Creators)
++	cloned.Composers = slices.Clone(detail.Composers)
+ 	cloned.Recommendations = slices.Clone(detail.Recommendations)
+ 	return &cloned
+ }
+@@ -1211,6 +1212,7 @@ func normalizeMovieDetail(resp *movieDetailResponse) *MediaDetail {
+ 	if resp.Credits != nil {
+ 		detail.Cast = normalizeCast(resp.Credits.Cast)
+ 		detail.Director = pickDirector(resp.Credits.Crew)
++		detail.Composers = pickComposers(resp.Credits.Crew)
+ 	}
+ 	if resp.Recommendations != nil {
+ 		detail.Recommendations = make([]MediaResult, 0, len(resp.Recommendations.Results))
+@@ -1279,6 +1281,7 @@ func normalizeTVDetail(resp *tvDetailResponse) *MediaDetail {
+ 	}
+ 	if resp.Credits != nil {
+ 		detail.Cast = normalizeCast(resp.Credits.Cast)
++		detail.Composers = pickComposers(resp.Credits.Crew)
+ 	}
+ 	for _, person := range resp.CreatedBy {
+ 		if name := strings.TrimSpace(person.Name); name != "" {
+@@ -1361,6 +1364,20 @@ func normalizeCast(cast []castEntry) []MediaCastMember {
+ 	return out
+ }
+ 
++// pickComposers (sffs) : les compositeurs de la musique, sans doublon.
++func pickComposers(crew []crewEntry) []string {
++	var out []string
++	for _, member := range crew {
++		switch strings.ToLower(member.Job) {
++		case "original music composer", "music", "composer":
++			if name := strings.TrimSpace(member.Name); name != "" && !slices.Contains(out, name) {
++				out = append(out, name)
++			}
++		}
++	}
++	return out
++}
++
+ func pickDirector(crew []crewEntry) string {
+ 	for _, member := range crew {
+ 		if strings.EqualFold(member.Job, "Director") {
+diff --git a/internal/metadata/tmdb/types.go b/internal/metadata/tmdb/types.go
+index a5e485362..4bf584564 100644
+--- a/internal/metadata/tmdb/types.go
++++ b/internal/metadata/tmdb/types.go
+@@ -277,9 +277,12 @@ type MediaDetail struct {
+ 	// 0) included.
+ 	Seasons []SeasonSummary
+ 
+-	Cast            []MediaCastMember
+-	Director        string
+-	Creators        []string
++	Cast     []MediaCastMember
++	Director string
++	Creators []string
++	// Composers (sffs) : compositeurs crédités, pour reconnaître la bande
++	// originale d'un film ancien rééditée sous une date récente.
++	Composers       []string
+ 	Recommendations []MediaResult
+ }
+ 
+diff --git a/internal/soundtrack/soundtrack.go b/internal/soundtrack/soundtrack.go
+index 76bc18cb3..77cf6c8cc 100644
+--- a/internal/soundtrack/soundtrack.go
++++ b/internal/soundtrack/soundtrack.go
+@@ -58,6 +58,9 @@ type Query struct {
+ 	Titles []string
+ 	Year   int
+ 	Season int
++	// Composers (TMDB) : un album daté bien après l'œuvre n'est retenu que
++	// s'il est signé par l'un d'eux (réédition, pas un remake).
++	Composers []string
+ }
+ 
+ type entry struct {
+@@ -259,6 +262,10 @@ func score(a dzAlbum, title string, season int) (float64, bool) {
+ 
+ const minScore = 15
+ 
++// strongScore : le titre exact de l'œuvre et un mot de bande originale, sans
++// mot en trop ni pénalité (avant l'année et le genre).
++const strongScore = 20
++
+ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 	var cands []candidate
+ 	seen := map[int64]bool{}
+@@ -290,8 +297,8 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 		}
+ 	}
+ 	sort.SliceStable(cands, func(i, j int) bool { return cands[i].score > cands[j].score })
+-	var best *candidate
+-	var bestAlbum dzAlbum
++	var best, reissue *candidate
++	var bestAlbum, reissueAlbum dzAlbum
+ 	for i := range cands {
+ 		if i >= 10 {
+ 			break
+@@ -302,6 +309,15 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 			return nil, err
+ 		}
+ 		year, _ := strconv.Atoi(strings.SplitN(full.ReleaseDate, "-", 2)[0])
++		// Réédition : Deezer date souvent l'album d'un film ancien de sa
++		// sortie numérique (« Home Alone » de John Williams : 2015). Un album
++		// au titre exact, avec un mot de bande originale, classé Films/Jeux
++		// et plus récent que l'œuvre, signé par son compositeur (pas un
++		// remake), sert de repli si rien d'autre ne passe.
++		if q.Year > 0 && year > q.Year+1 && c.score >= strongScore && filmGenre(full) &&
++			byComposer(full, q.Composers) && (reissue == nil || c.score > reissue.score) {
++			reissue, reissueAlbum = c, full
++		}
+ 		if q.Year > 0 && year > 0 {
+ 			switch d := year - q.Year; {
+ 			case d >= -1 && d <= 1:
+@@ -324,6 +340,9 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 			best, bestAlbum = c, full
+ 		}
+ 	}
++	if best == nil && reissue != nil {
++		best, bestAlbum = reissue, reissueAlbum
++	}
+ 	if best == nil {
+ 		return nil, nil
+ 	}
+@@ -343,6 +362,17 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 	return out, nil
+ }
+ 
++// byComposer : l'artiste de l'album est l'un des compositeurs de l'œuvre.
++func byComposer(a dzAlbum, composers []string) bool {
++	artist := fold(a.Artist.Name)
++	for _, c := range composers {
++		if n := fold(c); n != "" && artist != "" && (artist == n || strings.Contains(" "+artist+" ", " "+n+" ")) {
++			return true
++		}
++	}
++	return false
++}
++
+ // filmGenre: Deezer files the album under Films/Games (173) or a film score genre.
+ func filmGenre(a dzAlbum) bool {
+ 	if a.GenreID == 173 {
+diff --git a/internal/soundtrack/soundtrack_test.go b/internal/soundtrack/soundtrack_test.go
+index 57a487a8a..3b9533d43 100644
+--- a/internal/soundtrack/soundtrack_test.go
++++ b/internal/soundtrack/soundtrack_test.go
+@@ -116,3 +116,34 @@ func TestFindAlbumNamedLikeTheFilm(t *testing.T) {
+ 		t.Fatalf("homonyme retenu: %+v, err = %v", a, err)
+ 	}
+ }
++
++func TestFindReissuedSoundtrackOfAnOldFilm(t *testing.T) {
++	// L'album de 1990 est daté de sa réédition numérique (2015) ; une
++	// compilation de reprises plus proche ne passe pas devant.
++	reissue := dzAlbum{ID: 6, Title: "Home Alone (Original Motion Picture Soundtrack)", RecordType: "album", Artist: dzArtist{"John Williams"}, ReleaseDate: "2015-10-23", GenreID: 173}
++	covers := dzAlbum{ID: 7, Title: "Home Alone Christmas Soundtrack", RecordType: "album", Artist: dzArtist{"Various"}, ReleaseDate: "2022-12-02", GenreID: 173}
++	srv := fakeDeezer(t, map[string]dzAlbum{"6": reissue, "7": covers}, []dzAlbum{covers, reissue})
++	defer srv.Close()
++	f := New()
++	f.Base = srv.URL
++	a, err := f.Find(context.Background(), Query{Titles: []string{"Maman, j'ai raté l'avion !", "Home Alone"}, Year: 1990, Composers: []string{"John Williams"}})
++	if err != nil || a == nil || a.Artist != "John Williams" {
++		t.Fatalf("album = %+v, err = %v", a, err)
++	}
++	// Sans le compositeur (remake possible) : rien.
++	f3 := New()
++	f3.Base = srv.URL
++	if a, _ := f3.Find(context.Background(), Query{Titles: []string{"Home Alone"}, Year: 1990, Composers: []string{"Hans Zimmer"}}); a != nil {
++		t.Fatalf("album d'un autre compositeur retenu: %+v", a)
++	}
++	// Plus ancien que l'œuvre : toujours refusé.
++	old := reissue
++	old.ReleaseDate = "1980-01-01"
++	srv2 := fakeDeezer(t, map[string]dzAlbum{"6": old}, []dzAlbum{old})
++	defer srv2.Close()
++	f2 := New()
++	f2.Base = srv2.URL
++	if a, _ := f2.Find(context.Background(), Query{Titles: []string{"Home Alone"}, Year: 1990, Composers: []string{"John Williams"}}); a != nil {
++		t.Fatalf("album antérieur retenu: %+v", a)
++	}
++}
+-- 
+2.56.1
+
