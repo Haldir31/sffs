@@ -169,6 +169,14 @@ func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 		stats.playStatus(v.id, "cache", "", "")
 		return true
 	}
+	if alkoDown && len(v.spares) > 0 { // un autre fichier des Alkodiques du même titre (alko.go)
+		r.mu.Lock()
+		ok := r.useAlkoSpare(v)
+		r.mu.Unlock()
+		if ok {
+			return true
+		}
+	}
 	if isUsenet(v) { // lu à la demande par InfiniDysk, sauf release retenue comme morte
 		ok := usenet.playable(v)
 		if !ok {

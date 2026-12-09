@@ -108,3 +108,51 @@ func TestMergeSameFile(t *testing.T) {
 		t.Fatalf("servi %s", r.servedHash(a))
 	}
 }
+
+// 4K, 1080p et 720p présents : le 720p disparaît, et les fichiers des Alkodiques écartés
+// deviennent les réserves des versions présentées.
+func TestSelectDrops720AndKeepsAlkoSpares(t *testing.T) {
+	cfg := config{perQuality: 2, langs: []string{"fr"}}
+	mk := func(id, bucket string) *version {
+		return &version{id: id, infoHash: alkoPrefix + id, bucket: bucket, releaseKey: id, available: true, name: id + ".x265.mkv"}
+	}
+	all := []*version{mk("a", "2160"), mk("b", "2160"), mk("c", "2160"), mk("d", "1080"), mk("e", "720")}
+	shown := selectVersions(append([]*version(nil), all...), cfg, 0, cfg.perQuality)
+	attachAlkoSpares(all, shown)
+	if len(shown) != 3 || shown[0].id != "a" || shown[1].id != "b" || shown[2].id != "d" {
+		t.Fatalf("présentées %v", shown)
+	}
+	if len(shown[0].spares) != 2 || shown[0].spares[0].id != "c" || shown[0].spares[1].id != "e" {
+		t.Fatalf("réserves %v", shown[0].spares)
+	}
+	// Seul du 720p : gardé.
+	if got := selectVersions([]*version{mk("f", "720")}, cfg, 0, 2); len(got) != 1 {
+		t.Fatalf("720p seul écarté: %v", got)
+	}
+}
+
+// Fichier des Alkodiques présenté mis de côté : la réserve de même qualité est servie, puis,
+// si elle échoue aussi, la suivante (qualité voisine).
+func TestAlkoSpareServedWhenDown(t *testing.T) {
+	c := &version{id: "c", infoHash: alkoPrefix + "c", bucket: "2160", name: "c.mkv", size: 30}
+	e := &version{id: "e", infoHash: alkoPrefix + "e", bucket: "1080", name: "e.mkv", size: 10}
+	v := &version{id: "a", infoHash: alkoPrefix + "a", bucket: "2160", name: "a.mkv", size: 20, sizeExact: true,
+		origSize: 20, origExact: true, mediaType: "movie", spares: []*version{e, c}}
+	r := newResolver(config{base: "http://sf", streamCfg: "CFG"})
+	r.alkoDown[v.infoHash] = time.Now()
+	if !r.cached(context.Background(), v) || r.servedHash(v) != c.infoHash || v.sub.path != "/playback/CFG/alko/c" {
+		t.Fatalf("servi %s", r.servedHash(v))
+	}
+	r.alkoDown[c.infoHash] = time.Now()
+	r.mu.Lock()
+	v.sub = nil
+	r.mu.Unlock()
+	if !r.cached(context.Background(), v) || r.servedHash(v) != e.infoHash {
+		t.Fatalf("servi %s, réserve 1080p attendue", r.servedHash(v))
+	}
+	// L'original revient : on le sert de nouveau.
+	delete(r.alkoDown, v.infoHash)
+	if !r.cached(context.Background(), v) || r.servedHash(v) != v.infoHash {
+		t.Fatalf("servi %s, original attendu", r.servedHash(v))
+	}
+}

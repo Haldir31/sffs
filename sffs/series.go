@@ -447,8 +447,10 @@ func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []al
 				v.available = true // vu en cache par la communauté StreamFusion
 			}
 		}
+		all := append([]*version(nil), vs...)
 		vs = selectVersions(vs, cfg, 0, cfg.seriesPerQuality)
 		vs = mergeSameFile(vs)
+		attachAlkoSpares(all, vs)
 		if len(vs) == 0 {
 			continue
 		}

@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"time"
@@ -256,4 +257,71 @@ func mergeSameFile(vs []*version) []*version {
 		out = append(out, v)
 	}
 	return out
+}
+
+// attachAlkoSpares donne aux versions des Alkodiques présentées les fichiers des Alkodiques
+// que la sélection a écartés (quota par qualité, 720p) : des remplaçants déjà stockés chez
+// AllDebrid, essayés avant StreamFusion et Usenet (useAlkoSpare).
+func attachAlkoSpares(all, shown []*version) {
+	in := map[*version]bool{}
+	for _, v := range shown {
+		in[v] = true
+	}
+	var spares []*version
+	for _, v := range all {
+		if isAlko(v) && !in[v] {
+			spares = append(spares, v)
+		}
+	}
+	if len(spares) == 0 {
+		return
+	}
+	for _, v := range shown {
+		if isAlko(v) {
+			v.spares = spares
+		}
+	}
+}
+
+// useAlkoSpare sert à la place de v (fichier des Alkodiques mis de côté) un autre fichier des
+// Alkodiques du même titre : même qualité d'abord (puis les voisines), langue préférée, même
+// codec. Appelé sous r.mu. false s'il n'y en a aucun de disponible.
+func (r *resolver) useAlkoSpare(v *version) bool {
+	if v.sub != nil {
+		if !strings.HasPrefix(v.sub.hash, alkoPrefix) {
+			return false // une autre remplaçante est déjà servie : on n'en change pas
+		}
+		if t, ok := r.alkoDown[v.sub.hash]; !ok || time.Since(t) > alkoDownTTL {
+			stats.playStatus(v.id, "substitution", v.sub.file, v.sub.bucket, v.sub.hash)
+			return true
+		}
+	}
+	orig := codecOfVersion(v)
+	for _, b := range fallbackBuckets[v.bucket] {
+		var best *version
+		for _, s := range v.spares {
+			if s.bucket != b {
+				continue
+			}
+			if t, ok := r.alkoDown[s.infoHash]; ok && time.Since(t) <= alkoDownTTL {
+				continue
+			}
+			if best == nil || s.langScore < best.langScore ||
+				(s.langScore == best.langScore && substituteRank(orig, s.name) < substituteRank(orig, best.name)) {
+				best = s
+			}
+		}
+		if best == nil {
+			continue
+		}
+		src := &streamSrc{hash: best.infoHash, instant: true, bucket: b, file: best.name, remux: best.remux,
+			size: int64(best.size), path: "/playback/" + r.cfg.streamCfg + "/alko/" + strings.TrimPrefix(best.infoHash, alkoPrefix)}
+		v.sub = src
+		v.sizeExact = false // taille réelle apprise à l'armement
+		delete(r.cache, v.id)
+		log.Printf("substitution %s %q -> réserve Alkodiques %q (%s)", v.id, v.name, best.name, b)
+		stats.playStatus(v.id, "substitution", best.name, b, best.infoHash)
+		return true
+	}
+	return false
 }

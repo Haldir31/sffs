@@ -222,6 +222,9 @@ type version struct {
 	year       int
 	remux      bool     // release REMUX (gardée en priorité dans sa qualité)
 	twins      []string // torrents qui donnent le même fichier (même taille) : remplaçantes à la lecture
+	// spares : fichiers des Alkodiques du même film (ou épisode) écartés par la sélection,
+	// essayés en premier si cette version des Alkodiques ne répond plus (alko.go).
+	spares []*version
 }
 
 type movie struct {
@@ -489,8 +492,10 @@ func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 			}
 		}
 		before := len(m.versions)
+		all := append([]*version(nil), m.versions...)
 		m.versions = selectVersions(m.versions, cfg, year, cfg.perQuality)
 		m.versions = mergeSameFile(m.versions)
+		attachAlkoSpares(all, m.versions)
 		if len(cfg.tmdb) > 0 && !cfg.partial {
 			log.Printf("%s : %d versions retenues sur %d", m.dirName, len(m.versions), before)
 		}
@@ -716,6 +721,22 @@ func selectVersions(vs []*version, cfg config, year, perQuality int) []*version 
 				out = append(out, v)
 			}
 		}
+	}
+	// Du 720p seulement s'il n'y a ni 4K ni 1080p.
+	better := false
+	for _, v := range out {
+		if v.bucket == "2160" || v.bucket == "1080" {
+			better = true
+		}
+	}
+	if better {
+		hd := out[:0]
+		for _, v := range out {
+			if v.bucket != "720" {
+				hd = append(hd, v)
+			}
+		}
+		out = hd
 	}
 	sort.SliceStable(out, func(i, j int) bool { return order[out[i].bucket] < order[out[j].bucket] })
 	return out
@@ -1010,6 +1031,19 @@ func (r *resolver) resolve(ctx context.Context, v *version, fresh bool) (string,
 	// Fichier des Alkodiques qui ne répond pas comme prévu : mis de côté, une remplaçante
 	// (torrent en cache, release Usenet) est choisie au prochain contrôle (cache.go).
 	alkoFailed := func(reason string) {
+		if sub != nil && strings.HasPrefix(sub.hash, alkoPrefix) {
+			// Fichier des Alkodiques de réserve qui ne répond pas : un autre au prochain contrôle.
+			r.mu.Lock()
+			r.alkoDown[sub.hash] = time.Now()
+			if v.sub == sub {
+				v.sub = nil
+				v.size, v.sizeExact = v.origSize, v.origExact
+				delete(r.cache, v.id)
+			}
+			r.mu.Unlock()
+			log.Printf("réserve Alkodiques indisponible : %s %q -> %q (%s)", v.id, v.name, sub.file, reason)
+			return
+		}
 		if isAlko(v) && sub == nil {
 			r.mu.Lock()
 			r.alkoDown[v.infoHash] = time.Now()
