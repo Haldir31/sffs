@@ -507,6 +507,8 @@ function renderPlays() {
 let srv = null;        // dernier état reçu
 let srvEdit = null;    // index du serveur modifié (-1 : ajout), null : formulaire fermé
 let srvBusy = false;
+const srvSeen = new Map(); // serveur -> { t, bytes } : débit d'un rafraîchissement à l'autre
+const srvRate = new Map();
 
 // Couleur d'un serveur : fixée par son nom (ordre alphabétique), jamais par son rang.
 function srvSlots() {
@@ -553,7 +555,8 @@ function renderServers() {
     return `<tr class="${x.disabled ? "off" : ""}">
       <td><span class="legend"><span><i class="${slots.get(x.name)}"></i><b>${esc(x.name)}</b></span></span><span class="host">${esc(x.host)}:${x.port}${x.tls ? " · TLS" : ""}${x.user ? " · " + esc(x.user) : ""}</span></td>
       <td>${roleBadge(x)}</td><td>${stateCell(x)}</td>
-      <td class="num">${st ? `${num(st.in_use)} / ${num(st.max)}` : `– / ${num(x.conns)}`}</td>
+      <td class="num">${st ? `${num(st.in_use)} actives · ${num(st.in_use + st.idle)} ouvertes / ${num(st.max)}` : `– / ${num(x.conns)}`}</td>
+      <td class="num">${srvRate.has(x.name) ? (srvRate.get(x.name) > 0 ? bytes(srvRate.get(x.name)) + "/s" : "0") : "–"}</td>
       <td class="num">${bytes(x.today.bytes)}</td><td class="num">${bytes(x.month.bytes)}</td><td class="num">${bytes(x.last30.bytes)}</td>
       <td class="num">${missRate(x.last30)}</td>
       <td class="actions">
@@ -562,7 +565,7 @@ function renderServers() {
         <button type="button" class="ghost" data-srv-edit="${i}">Modifier</button>
         <button type="button" class="ghost" data-srv-del="${i}">Supprimer</button>
       </td></tr>`;
-  }).join("") : `<tr><td colspan="9" class="empty">Aucun serveur : ajoute ton fournisseur Usenet pour lire les NZB directement.</td></tr>`;
+  }).join("") : `<tr><td colspan="10" class="empty">Aucun serveur : ajoute ton fournisseur Usenet pour lire les NZB directement.</td></tr>`;
   $("pw-count").textContent = srv.passwords ? `${plural(srv.passwords, "mot")} de passe enregistré${srv.passwords > 1 ? "s" : ""}.` : "Aucun enregistré.";
   drawUsage(slots);
   const rd = [...(srv.reads || [])].reverse().slice(0, 30);
@@ -628,6 +631,12 @@ function niceStep(raw) {
 
 async function loadServers() {
   srv = await api("/api/usenet/servers");
+  const t = Date.now();
+  for (const x of srv.servers || []) {
+    const prev = srvSeen.get(x.name), b = x.today.bytes;
+    if (prev && b >= prev.bytes && t > prev.t) srvRate.set(x.name, ((b - prev.bytes) * 1000) / (t - prev.t));
+    srvSeen.set(x.name, { t, bytes: b });
+  }
   renderServers();
 }
 
