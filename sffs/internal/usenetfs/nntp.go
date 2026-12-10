@@ -17,6 +17,8 @@ import (
 	"io"
 	"log"
 	"net"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,17 +27,19 @@ import (
 	"sffs/internal/yenc"
 )
 
-// Provider : un serveur Usenet. L'ordre de la liste est l'ordre de préférence ; un serveur de
-// secours (Backup) n'est interrogé que si les autres n'ont pas l'article.
+// Provider : un serveur Usenet. Les serveurs principaux se partagent les lectures (le moins
+// chargé d'abord) ; un serveur de secours (Backup) n'est interrogé que si aucun principal n'a
+// l'article ou ne répond. Entre secours, l'ordre de la liste est l'ordre de préférence.
 type Provider struct {
-	Name   string `json:"name"`
-	Host   string `json:"host"`
-	Port   int    `json:"port"`
-	TLS    bool   `json:"tls"`
-	User   string `json:"user"`
-	Pass   string `json:"pass"`
-	Conns  int    `json:"conns"`
-	Backup bool   `json:"backup"`
+	Name     string `json:"name"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	TLS      bool   `json:"tls"`
+	User     string `json:"user"`
+	Pass     string `json:"pass"`
+	Conns    int    `json:"conns"`
+	Backup   bool   `json:"backup"`
+	Disabled bool   `json:"disabled,omitempty"`
 
 	TLSConfig *tls.Config `json:"-"` // tests
 }
@@ -69,6 +73,11 @@ type pool struct {
 	idle []*nconn
 	down time.Time // serveur écarté jusqu'à cette heure (identifiants refusés, panne)
 	warn time.Time
+
+	retired bool // remplacé par une nouvelle configuration : connexions fermées après usage
+	lastErr string
+	lastAt  time.Time
+	avgMs   float64 // temps moyen d'un article (moyenne glissante)
 }
 
 func newPool(p Provider) *pool {
@@ -93,6 +102,7 @@ func (p *pool) isDown() bool {
 func (p *pool) setDown(d time.Duration, why error) {
 	p.mu.Lock()
 	p.down = time.Now().Add(d)
+	p.lastErr, p.lastAt = why.Error(), time.Now()
 	logIt := time.Since(p.warn) > 10*time.Minute
 	if logIt {
 		p.warn = time.Now()
@@ -129,14 +139,14 @@ func (p *pool) get(ctx context.Context) (*nconn, error) {
 }
 
 func (p *pool) put(c *nconn, reuse bool) {
-	if reuse {
+	p.mu.Lock()
+	if reuse && !p.retired {
 		c.used = time.Now()
-		p.mu.Lock()
 		p.idle = append(p.idle, c)
-		p.mu.Unlock()
 	} else {
 		c.close()
 	}
+	p.mu.Unlock()
 	<-p.sem
 }
 
@@ -330,28 +340,85 @@ func (p *pool) stat(ctx context.Context, id string) (bool, error) {
 	return false, fmt.Errorf("%s : STAT %d %s", p.p.Name, code, msg)
 }
 
-// Client : tous les serveurs, dans l'ordre de préférence.
+// Client : tous les serveurs, remplaçables à chaud (SetProviders).
 type Client struct {
+	mu    sync.RWMutex
 	pools []*pool
+	usage *usageBook
 }
 
 func NewClient(ps []Provider) *Client {
-	c := &Client{}
-	for _, p := range ps {
-		if !p.Backup {
-			c.pools = append(c.pools, newPool(p))
-		}
-	}
-	for _, p := range ps {
-		if p.Backup {
-			c.pools = append(c.pools, newPool(p))
-		}
-	}
+	c := &Client{usage: newUsageBook("")}
+	c.SetProviders(ps)
 	return c
+}
+
+func samePool(a, b Provider) bool {
+	return a.Name == b.Name && a.Host == b.Host && a.Port == b.Port && a.TLS == b.TLS && a.User == b.User &&
+		a.Pass == b.Pass && a.Conns == b.Conns
+}
+
+// SetProviders applique une nouvelle liste : les serveurs inchangés gardent leurs connexions,
+// les autres sont fermés dès que leurs lectures en cours sont finies.
+func (c *Client) SetProviders(ps []Provider) {
+	c.mu.Lock()
+	old := c.pools
+	var pools []*pool
+	for _, p := range ps {
+		if p.Disabled {
+			continue
+		}
+		var kept *pool
+		for _, o := range old {
+			if samePool(o.p, newPool(p).p) {
+				kept = o
+				break
+			}
+		}
+		if kept == nil {
+			kept = newPool(p)
+		}
+		kept.mu.Lock()
+		kept.p.Backup = p.Backup
+		kept.mu.Unlock()
+		pools = append(pools, kept)
+	}
+	c.pools = pools
+	c.mu.Unlock()
+	for _, o := range old {
+		if !slices.Contains(pools, o) {
+			o.mu.Lock()
+			o.retired = true
+			o.mu.Unlock()
+			o.closeIdle()
+		}
+	}
+}
+
+// order : principaux du moins chargé au plus chargé, puis secours dans l'ordre de la liste.
+func (c *Client) order() []*pool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	var prim, back []*pool
+	for _, p := range c.pools {
+		p.mu.Lock()
+		b := p.p.Backup
+		p.mu.Unlock()
+		if b {
+			back = append(back, p)
+		} else {
+			prim = append(prim, p)
+		}
+	}
+	load := func(p *pool) float64 { return float64(len(p.sem)) / float64(cap(p.sem)) }
+	sort.SliceStable(prim, func(i, j int) bool { return load(prim[i]) < load(prim[j]) })
+	return append(prim, back...)
 }
 
 // Close ferme les connexions inactives.
 func (c *Client) Close() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	for _, p := range c.pools {
 		p.closeIdle()
 	}
@@ -359,6 +426,9 @@ func (c *Client) Close() {
 
 // fail : écarte un serveur selon l'erreur (identifiants : 10 min ; connexion : 30 s).
 func (p *pool) fail(err error) {
+	p.mu.Lock()
+	p.lastErr, p.lastAt = err.Error(), time.Now()
+	p.mu.Unlock()
 	switch {
 	case errors.Is(err, errAuth):
 		p.setDown(10*time.Minute, err)
@@ -371,18 +441,31 @@ func (p *pool) fail(err error) {
 	}
 }
 
-// Body : l'article sur le premier serveur qui l'a (identifiants de secours compris).
-// Un article corrompu (CRC) est redemandé ailleurs ; à défaut, la version corrompue sert.
+func (p *pool) took(d time.Duration) {
+	p.mu.Lock()
+	ms := float64(d.Microseconds()) / 1000
+	if p.avgMs == 0 {
+		p.avgMs = ms
+	} else {
+		p.avgMs = 0.9*p.avgMs + 0.1*ms
+	}
+	p.mu.Unlock()
+}
+
+// Body : l'article sur le premier serveur qui l'a (principaux d'abord, puis secours ; articles
+// de remplacement compris). Un article corrompu (CRC) est redemandé ailleurs ; à défaut, la
+// version corrompue sert.
 func (c *Client) Body(ctx context.Context, ids ...string) (*yenc.Part, error) {
 	var lastErr error = ErrNoArticle
 	var damaged *yenc.Part
-	for _, p := range c.pools {
+	for _, p := range c.order() {
 		if p.isDown() {
 			continue
 		}
 		for _, id := range ids {
 			var part *yenc.Part
 			var err error
+			t0 := time.Now()
 			for attempt := 0; attempt < 2; attempt++ {
 				part, err = p.body(ctx, id)
 				if err == nil || errors.Is(err, ErrNoArticle) || ctx.Err() != nil || isDecodeErr(err) {
@@ -391,10 +474,17 @@ func (c *Client) Body(ctx context.Context, ids ...string) (*yenc.Part, error) {
 			}
 			switch {
 			case err == nil:
+				p.took(time.Since(t0))
+				c.usage.add(p.p.Name, func(u *Usage) {
+					u.Bytes += int64(len(part.Data))
+					u.Articles++
+				})
 				return part, nil
 			case errors.Is(err, ErrNoArticle):
+				c.usage.add(p.p.Name, func(u *Usage) { u.Missing++ })
 				continue
 			case isDecodeErr(err):
+				c.usage.add(p.p.Name, func(u *Usage) { u.Errors++ })
 				if part != nil && damaged == nil {
 					damaged = part
 				}
@@ -404,6 +494,7 @@ func (c *Client) Body(ctx context.Context, ids ...string) (*yenc.Part, error) {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
+			c.usage.add(p.p.Name, func(u *Usage) { u.Errors++ })
 			p.fail(err)
 			lastErr = err
 			break
@@ -427,7 +518,7 @@ func isDecodeErr(err error) bool {
 func (c *Client) Stat(ctx context.Context, ids ...string) (bool, error) {
 	var lastErr error
 	asked := false
-	for _, p := range c.pools {
+	for _, p := range c.order() {
 		if p.isDown() {
 			continue
 		}
@@ -456,12 +547,62 @@ func (c *Client) Stat(ctx context.Context, ids ...string) (bool, error) {
 // Check : connexion et identifiants de chaque serveur (pour l'interface).
 func (c *Client) Check(ctx context.Context) map[string]error {
 	out := map[string]error{}
-	for _, p := range c.pools {
+	c.mu.RLock()
+	pools := append([]*pool(nil), c.pools...)
+	c.mu.RUnlock()
+	for _, p := range pools {
 		cn, err := p.get(ctx)
 		if err == nil {
 			p.put(cn, true)
+		} else {
+			p.fail(err)
 		}
 		out[p.p.Name] = err
+	}
+	return out
+}
+
+// TestProvider : connexion et identifiants d'un serveur, hors configuration (formulaire).
+func TestProvider(ctx context.Context, p Provider) (time.Duration, error) {
+	pl := newPool(p)
+	t0 := time.Now()
+	c, err := pl.dial(ctx)
+	if err != nil {
+		return 0, err
+	}
+	d := time.Since(t0)
+	c.cmd("QUIT")
+	c.close()
+	return d, nil
+}
+
+// ProviderState : état courant d'un serveur (interface).
+type ProviderState struct {
+	Name      string    `json:"name"`
+	Backup    bool      `json:"backup"`
+	InUse     int       `json:"in_use"`
+	Max       int       `json:"max"`
+	Idle      int       `json:"idle"`
+	Down      bool      `json:"down"`
+	DownUntil time.Time `json:"down_until,omitzero"`
+	LastError string    `json:"last_error,omitempty"`
+	LastAt    time.Time `json:"last_error_at,omitzero"`
+	AvgMs     float64   `json:"avg_ms"`
+}
+
+func (c *Client) States() []ProviderState {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	var out []ProviderState
+	for _, p := range c.pools {
+		p.mu.Lock()
+		st := ProviderState{Name: p.p.Name, Backup: p.p.Backup, InUse: len(p.sem), Max: cap(p.sem), Idle: len(p.idle),
+			LastError: p.lastErr, LastAt: p.lastAt, AvgMs: p.avgMs}
+		if time.Now().Before(p.down) {
+			st.Down, st.DownUntil = true, p.down
+		}
+		p.mu.Unlock()
+		out = append(out, st)
 	}
 	return out
 }

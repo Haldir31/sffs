@@ -410,7 +410,7 @@ function renderUsenet(d, now) {
     $("usenet-summary").textContent = `veille toutes les ${u.poll_minutes} min`;
     kv($("usenet"), [
       ["Références", `${num(u.refs)} <span class="muted">· ${num(u.movies)} films, ${num(u.shows)} séries</span>`],
-      ["Releases confiées à InfiniDysk", num(u.jobs)],
+      ["Releases déjà lues", num(u.jobs)],
       ["Releases mortes", u.dead ? badge(num(u.dead), "warn") : "0"],
       ["Recherches texte du jour", `${num(u.searches_today)} / ${num(u.searches_limit)}`],
       ["Nouveautés présentées d'office", u.show_titles ? badge("oui", "ok") : "non (débloquées à la demande)"],
@@ -502,6 +502,226 @@ function renderPlays() {
   }).join("") : `<tr><td colspan="10" class="empty">Aucune lecture sur cette période</td></tr>`;
 }
 
+// ---------------------------------------------------------------- serveurs Usenet
+
+let srv = null;        // dernier état reçu
+let srvEdit = null;    // index du serveur modifié (-1 : ajout), null : formulaire fermé
+let srvBusy = false;
+
+// Couleur d'un serveur : fixée par son nom (ordre alphabétique), jamais par son rang.
+function srvSlots() {
+  const names = new Set((srv.servers || []).map((x) => x.name));
+  for (const d of srv.days || []) for (const n of Object.keys(d.servers)) names.add(n);
+  const sorted = [...names].sort((a, b) => a.localeCompare(b));
+  return new Map(sorted.map((n, i) => [n, "s" + ((i % 6) + 1)]));
+}
+
+function roleBadge(x) {
+  if (x.disabled) return badge("Désactivé", "");
+  return x.backup ? badge("Secours", "warn") : badge("Principal", "ok");
+}
+
+function stateCell(x) {
+  if (x.disabled) return `<span class="muted">–</span>`;
+  const st = x.state;
+  if (!st) return `<span class="muted">pas encore utilisé</span>`;
+  if (st.down) return badge("écarté", "bad") + ` <span class="small">${esc(st.last_error || "")}</span>`;
+  const err = st.last_error && st.last_error_at && Date.now() - new Date(st.last_error_at) < 3600e3
+    ? ` <span class="small warn-text" title="${esc(st.last_error)}">erreur récente</span>` : "";
+  return badge("en service", "ok") + (st.avg_ms ? ` <span class="muted small">${Math.round(st.avg_ms)} ms/article</span>` : "") + err;
+}
+
+function missRate(u) {
+  const n = u.articles + u.missing;
+  if (!n) return "–";
+  const r = (100 * u.missing) / n;
+  return `${r < 0.1 && r > 0 ? "< 0,1" : r.toFixed(1).replace(".", ",")} %`;
+}
+
+function renderServers() {
+  $("srv-off").hidden = srv.enabled;
+  $("srv-on").hidden = !srv.enabled;
+  if (!srv.enabled) return;
+  const list = srv.servers || [];
+  const active = list.filter((x) => !x.disabled);
+  $("srv-mode").textContent = active.length
+    ? `lecture directe · ${plural(active.filter((x) => !x.backup).length, "principal")}`.replace("principals", "principaux") + ` · ${active.filter((x) => x.backup).length} en secours`
+    : "aucun serveur actif : les NZB vont à InfiniDysk";
+  const slots = srvSlots();
+  $("srv-rows").innerHTML = list.length ? list.map((x, i) => {
+    const st = x.state;
+    return `<tr class="${x.disabled ? "off" : ""}">
+      <td><span class="legend"><span><i class="${slots.get(x.name)}"></i><b>${esc(x.name)}</b></span></span><span class="host">${esc(x.host)}:${x.port}${x.tls ? " · TLS" : ""}${x.user ? " · " + esc(x.user) : ""}</span></td>
+      <td>${roleBadge(x)}</td><td>${stateCell(x)}</td>
+      <td class="num">${st ? `${num(st.in_use)} / ${num(st.max)}` : `– / ${num(x.conns)}`}</td>
+      <td class="num">${bytes(x.today.bytes)}</td><td class="num">${bytes(x.month.bytes)}</td><td class="num">${bytes(x.last30.bytes)}</td>
+      <td class="num">${missRate(x.last30)}</td>
+      <td class="actions">
+        <button type="button" class="ghost" data-srv-up="${i}" ${i === 0 ? "disabled" : ""} aria-label="Monter ${esc(x.name)}">↑</button>
+        <button type="button" class="ghost" data-srv-down="${i}" ${i === list.length - 1 ? "disabled" : ""} aria-label="Descendre ${esc(x.name)}">↓</button>
+        <button type="button" class="ghost" data-srv-edit="${i}">Modifier</button>
+        <button type="button" class="ghost" data-srv-del="${i}">Supprimer</button>
+      </td></tr>`;
+  }).join("") : `<tr><td colspan="9" class="empty">Aucun serveur : ajoute ton fournisseur Usenet pour lire les NZB directement.</td></tr>`;
+  $("pw-count").textContent = srv.passwords ? `${plural(srv.passwords, "mot")} de passe enregistré${srv.passwords > 1 ? "s" : ""}.` : "Aucun enregistré.";
+  drawUsage(slots);
+  const rd = [...(srv.reads || [])].reverse().slice(0, 30);
+  $("srv-reads").innerHTML = rd.length ? rd.map((e) => `<tr><td class="when">${esc(when(e.at))}</td>
+    <td class="file">${esc(e.what)}<span class="muted small"> · ${esc(e.indexer || "")}</span></td>
+    <td>${badge(e.ok ? "prêt" : "échec", e.ok ? "ok" : "bad")} <span class="small">${esc(e.ok ? e.result.replace(/^prêt /, "") : e.result)}</span></td>
+    <td class="num">${ms(e.ms)}</td></tr>`).join("")
+    : `<tr><td colspan="4" class="empty">Aucune lecture depuis le démarrage</td></tr>`;
+}
+
+// Barres empilées par jour (un segment par serveur), info-bulle par jour.
+function drawUsage(slots) {
+  const el = $("usage-chart");
+  const days = srv.days || [];
+  const names = [...slots.keys()].filter((n) => days.some((d) => d.servers[n]?.bytes));
+  $("usage-legend").innerHTML = names.map((n) => `<span><i class="${slots.get(n)}"></i>${esc(n)}</span>`).join("");
+  const totals = days.map((d) => names.reduce((t, n) => t + (d.servers[n]?.bytes || 0), 0));
+  const max = Math.max(...totals, 0);
+  if (!max) { el.innerHTML = `<p class="muted small">Rien de lu sur Usenet ces 30 derniers jours.</p>`; return; }
+  const W = 900, H = 170, top = 8, base = 150, left = 44, n = days.length, bw = (W - left) / n;
+  const step = niceStep(max / 3), lines = [];
+  for (let v = step; v <= max * 1.05; v += step) lines.push(v);
+  const scale = (base - top) / Math.max(max, lines[lines.length - 1] || max);
+  let g = lines.map((v) => `<line class="grid-line" x1="${left}" x2="${W}" y1="${base - v * scale}" y2="${base - v * scale}"/>` +
+    `<text class="tick" x="${left - 6}" y="${base - v * scale + 3.5}" text-anchor="end">${esc(bytes(v))}</text>`).join("");
+  g += `<line class="grid-line" x1="${left}" x2="${W}" y1="${base}" y2="${base}"/>`;
+  days.forEach((d, i) => {
+    const x = left + i * bw + 2, w = Math.max(2, bw - 4);
+    let y = base, segs = "";
+    const parts = names.filter((nm) => d.servers[nm]?.bytes);
+    parts.forEach((nm, j) => {
+      const h = Math.max(1.5, d.servers[nm].bytes * scale);
+      y -= h;
+      const r = j === parts.length - 1 ? Math.min(4, h, w / 2) : 0;
+      segs += r ? `<path class="seg ${slots.get(nm)}" d="M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z"/>`
+        : `<rect class="seg ${slots.get(nm)}" x="${x}" y="${y}" width="${w}" height="${h}"/>`;
+    });
+    if (i % 5 === 4 || i === n - 1) g += `<text class="tick" x="${x + w / 2}" y="${H - 4}" text-anchor="middle">${esc(d.day.slice(8))}/${esc(d.day.slice(5, 7))}</text>`;
+    g += `<g data-day="${i}"><rect class="hit" x="${left + i * bw}" y="${top}" width="${bw}" height="${base - top}"/>${segs}</g>`;
+  });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Consommation Usenet par jour et par serveur">${g}</svg><div class="chart-tip" hidden></div>`;
+  const tip = el.querySelector(".chart-tip");
+  el.querySelector("svg").addEventListener("mousemove", (ev) => {
+    const gd = ev.target.closest("g[data-day]");
+    if (!gd) { tip.hidden = true; return; }
+    const d = days[+gd.dataset.day];
+    const rows = names.filter((nm) => d.servers[nm]?.bytes).map((nm) => `<div><span class="legend"><span><i class="${slots.get(nm)}"></i>${esc(nm)} : ${esc(bytes(d.servers[nm].bytes))}</span></span></div>`).join("");
+    tip.innerHTML = `<b>${esc(new Date(d.day + "T12:00:00Z").toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "long" }))}</b>${rows || '<span class="muted">rien</span>'}`;
+    tip.hidden = false;
+    const r = el.getBoundingClientRect();
+    const x = ev.clientX - r.left;
+    tip.style.left = Math.min(x + 12, r.width - tip.offsetWidth) + "px";
+    tip.style.top = "0px";
+  });
+  el.querySelector("svg").addEventListener("mouseleave", () => { tip.hidden = true; });
+}
+
+function niceStep(raw) {
+  const p = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (raw <= m * p) return m * p;
+  return 10 * p;
+}
+
+async function loadServers() {
+  srv = await api("/api/usenet/servers");
+  renderServers();
+}
+
+// Liste à envoyer : celle reçue (mots de passe absents = inchangés).
+function srvPayload(list) {
+  return list.map((x) => ({ name: x.name, host: x.host, port: x.port, tls: x.tls, user: x.user, conns: x.conns,
+    backup: x.backup, disabled: x.disabled, pass: x.pass || "", prev_name: x.prev_name || x.name, clear_pass: !!x.clear_pass }));
+}
+
+async function saveServers(list, extra) {
+  srvBusy = true;
+  $("srv-error").textContent = "";
+  try {
+    srv = await api("/api/usenet/servers", { method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ servers: srvPayload(list), ...extra }) });
+    renderServers();
+    return true;
+  } catch (e) {
+    if (e.message !== "auth") $("srv-error").textContent = e.message.trim();
+    return false;
+  } finally { srvBusy = false; }
+}
+
+function formServer() {
+  const f = $("srv-form").elements;
+  const old = srvEdit >= 0 ? srv.servers[srvEdit] : null;
+  return { name: f.name.value.trim(), host: f.host.value.trim(), port: +f.port.value, tls: f.tls.checked, user: f.user.value.trim(),
+    pass: f.pass.value, conns: +f.conns.value, backup: f.role.value === "backup", disabled: f.disabled.checked,
+    prev_name: old ? old.name : "" };
+}
+
+function openServerForm(i) {
+  srvEdit = i;
+  const x = i >= 0 ? srv.servers[i] : { name: "", host: "", port: 563, tls: true, user: "", conns: 20, backup: (srv.servers || []).length > 0, disabled: false };
+  const f = $("srv-form").elements;
+  f.name.value = x.name; f.host.value = x.host; f.port.value = x.port; f.tls.checked = x.tls; f.user.value = x.user || "";
+  f.pass.value = ""; f.pass.placeholder = x.has_pass ? "inchangé" : "";
+  f.conns.value = x.conns; f.role.value = x.backup ? "backup" : "primary"; f.disabled.checked = !!x.disabled;
+  $("srv-form-title").textContent = i >= 0 ? `Modifier ${x.name}` : "Ajouter un serveur";
+  $("srv-test-result").textContent = "";
+  $("srv-form-card").hidden = false;
+  f.name.focus();
+}
+
+function closeServerForm() { srvEdit = null; $("srv-form-card").hidden = true; }
+
+function initServers() {
+  $("srv-add").addEventListener("click", () => openServerForm(-1));
+  $("srv-cancel").addEventListener("click", closeServerForm);
+  $("srv-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const x = formServer();
+    const list = [...(srv.servers || [])];
+    if (srvEdit >= 0) list[srvEdit] = x; else list.push(x);
+    if (await saveServers(list)) closeServerForm();
+  });
+  $("srv-test").addEventListener("click", async () => {
+    const out = $("srv-test-result");
+    out.textContent = "connexion…"; out.className = "small muted";
+    try {
+      const r = await api("/api/usenet/servers/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(formServer()) });
+      out.textContent = r.ok ? `connecté, identifiants acceptés (${num(r.ms)} ms)` : `échec : ${r.error}`;
+      out.className = "small " + (r.ok ? "" : "error");
+    } catch (e) { out.textContent = e.message; out.className = "small error"; }
+  });
+  $("srv-rows").addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button");
+    if (!b || srvBusy) return;
+    const list = [...(srv.servers || [])];
+    if (b.dataset.srvEdit) return openServerForm(+b.dataset.srvEdit);
+    if (b.dataset.srvDel) {
+      const i = +b.dataset.srvDel;
+      if (!confirm(`Supprimer le serveur ${list[i].name} ? (sa consommation passée reste comptée)`)) return;
+      list.splice(i, 1);
+      closeServerForm();
+      return saveServers(list);
+    }
+    const i = +(b.dataset.srvUp ?? b.dataset.srvDown);
+    const j = b.dataset.srvUp !== undefined ? i - 1 : i + 1;
+    if (j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    saveServers(list);
+  });
+  $("pw-save").addEventListener("click", async () => {
+    const pws = $("pw-list").value.split("\n").map((p) => p.trim()).filter(Boolean);
+    if (!pws.length && !confirm("Vider la liste des mots de passe ?")) return;
+    if (await saveServers(srv.servers || [], { passwords: pws })) {
+      $("pw-list").value = "";
+      $("pw-result").textContent = "enregistré";
+      setTimeout(() => { $("pw-result").textContent = ""; }, 3000);
+    }
+  });
+}
+
 // ---------------------------------------------------------------- configuration
 
 async function loadConfig() {
@@ -534,6 +754,7 @@ async function refresh() {
     if (un) renderUsenet(un, new Date(s.now));
     if (tab === "plays") renderPlays();
     if (tab === "changes") await loadChanges();
+    if (tab === "usenet" && !srvBusy) await loadServers();
   } catch (e) {
     if (e.message === "auth") return;
     $("stale").hidden = false;
@@ -549,6 +770,7 @@ function selectTab(name) {
   if (name === "plays") renderPlays();
   if (name === "config" && !configLoaded) loadConfig().catch(() => {});
   if (name === "changes") loadChanges().catch(() => {});
+  if (name === "usenet") loadServers().catch(() => {});
 }
 
 function showLogin() {
@@ -563,7 +785,7 @@ function showApp() {
   $("app").hidden = false;
   let saved = "dashboard";
   try { saved = localStorage.getItem("sffs-tab") || saved; } catch (_) { /* stockage indisponible */ }
-  selectTab(["dashboard", "plays", "changes", "catalog", "config"].includes(saved) ? saved : "dashboard");
+  selectTab(["dashboard", "plays", "changes", "catalog", "usenet", "config"].includes(saved) ? saved : "dashboard");
   refresh();
 }
 
@@ -584,6 +806,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     showLogin();
   });
   for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => selectTab(b.dataset.tab));
+  initServers();
   for (const id of ["play-search", "play-filter", "play-source", "play-period"]) $(id).addEventListener("input", renderPlays);
   for (const id of ["chg-search", "chg-state", "chg-kind", "chg-period"]) $(id).addEventListener("input", renderChanges);
   const togglePass = (ev) => {

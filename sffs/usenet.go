@@ -39,6 +39,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -123,6 +124,7 @@ func (r *usenetRef) key() string {
 // usenetJob : release confiée à InfiniDysk (fichiers présentés, taille réelle).
 type usenetJob struct {
 	Native bool             `json:"native,omitempty"` // lue directement (NZB dans nzbDir)
+	How    string           `json:"how,omitempty"`    // lecture directe : direct, rar, 7z… (+ mot de passe)
 	NZO    string           `json:"nzo"`
 	Dir    string           `json:"dir"`   // dossier de la tâche sous content/<catégorie>/
 	Files  map[string]int64 `json:"files"` // fichier vidéo -> taille
@@ -158,9 +160,11 @@ type usenetSvc struct {
 	busy  map[string]chan struct{}
 	want  chan gateKey
 
-	engine *usenetfs.Engine // lecture directe (nil : InfiniDysk)
-	nzbDir string           // NZB des releases lues directement
-	texts  chan string
+	engine  *usenetfs.Engine // lecture directe (sans serveur actif : InfiniDysk)
+	nzbDir  string           // NZB des releases lues directement
+	cfgPath string           // usenet.json (serveurs modifiés depuis l'interface)
+	cfgMu   sync.Mutex       // écriture de usenet.json
+	texts   chan string
 
 	// Suivi pour l'interface web (view).
 	events   []usenetEvent         // dernières récupérations de NZB
@@ -221,20 +225,20 @@ func configureUsenet(cfg config, dataDir string) {
 		want:  make(chan gateKey, 256),
 		texts: make(chan string, 32),
 	}
-	if len(uc.Providers) > 0 {
-		ext := uc.ExtractDir
-		if ext == "" {
-			ext = filepath.Join(dataDir, "extract")
-		}
-		s.nzbDir = filepath.Join(dataDir, "nzb")
-		os.MkdirAll(s.nzbDir, 0o700)
-		s.engine = usenetfs.New(usenetfs.Config{Providers: uc.Providers, Passwords: uc.Passwords, CacheMB: uc.CacheMB,
-			ReadAhead: uc.ReadAhead, ExtractDir: ext, ExtractMaxGB: uc.ExtractMaxGB})
-		var ps []string
-		for _, p := range uc.Providers {
-			ps = append(ps, p.Name)
-		}
-		log.Printf("usenet : lecture directe par %s", strings.Join(ps, ", "))
+	// Moteur de lecture directe toujours prêt : des serveurs ajoutés depuis l'interface servent
+	// sans redémarrage. Sans serveur actif, les NZB vont à InfiniDysk.
+	ext := uc.ExtractDir
+	if ext == "" {
+		ext = filepath.Join(dataDir, "extract")
+	}
+	s.cfgPath = cpath
+	s.nzbDir = filepath.Join(dataDir, "nzb")
+	os.MkdirAll(s.nzbDir, 0o700)
+	s.engine = usenetfs.New(usenetfs.Config{Providers: uc.Providers, Passwords: uc.Passwords, CacheMB: uc.CacheMB,
+		ReadAhead: uc.ReadAhead, ExtractDir: ext, ExtractMaxGB: uc.ExtractMaxGB,
+		UsageFile: filepath.Join(dataDir, "usenet-usage.json")})
+	if s.native() {
+		log.Printf("usenet : lecture directe par %s", strings.Join(providerRoles(uc.Providers), ", "))
 		go s.checkProviders()
 	}
 	s.load()
@@ -1160,7 +1164,8 @@ func (s *usenetSvc) resolveKey(ctx context.Context, key string, season, episode 
 	if dead || r == nil {
 		return "", errNotCached
 	}
-	if job != nil && job.Native == (s.engine != nil) {
+	native := s.native()
+	if job != nil && job.Native == native {
 		if u, ok := s.fileURL(job, v); ok {
 			return u, nil
 		}
@@ -1188,7 +1193,7 @@ func (s *usenetSvc) resolveKey(ctx context.Context, key string, season, episode 
 		}
 		return "", err
 	}
-	if s.engine != nil {
+	if native {
 		job, err = s.analyzeNZB(ctx, key, r, nzb)
 	} else {
 		job, err = s.importNZB(ctx, r, nzb)
@@ -1216,6 +1221,9 @@ func (s *usenetSvc) resolveKey(ctx context.Context, key string, season, episode 
 	where := "dans InfiniDysk"
 	if job.Native {
 		where = "en lecture directe"
+		if job.How != "" {
+			where += " (" + job.How + ")"
+		}
 	}
 	log.Printf("usenet : %s (%s) prêt %s en %s", v.id, r.Indexer, where, time.Since(t0).Round(100*time.Millisecond))
 	s.note(&s.events, usenetEvent{At: time.Now(), What: r.Name, Indexer: r.Indexer, Result: "prêt " + where, OK: true, Ms: time.Since(t0).Milliseconds()})
@@ -1631,9 +1639,14 @@ func (s *usenetSvc) analyzeNZB(ctx context.Context, key string, r *usenetRef, nz
 		files[e.Name] = e.Size
 		how = append(how, e.How)
 	}
-	log.Printf("usenet : %s : %d fichier(s) (%s)%s", r.Indexer, len(files), strings.Join(how, ", "),
-		map[bool]string{true: ", mot de passe", false: ""}[rel.Password])
-	return &usenetJob{Native: true, Dir: name, Files: files, At: time.Now().UTC()}, nil
+	slices.Sort(how)
+	how = slices.Compact(how)
+	desc := strings.Join(how, ", ")
+	if rel.Password {
+		desc += ", mot de passe"
+	}
+	log.Printf("usenet : %s : %d fichier(s) (%s)", r.Indexer, len(files), desc)
+	return &usenetJob{Native: true, How: desc, Dir: name, Files: files, At: time.Now().UTC()}, nil
 }
 
 // nzbSource : NZB d'une release déjà lue (relu après un redémarrage de sffs).

@@ -29,6 +29,7 @@ type Config struct {
 	ExtractDir    string   // archives compressées : extraction sur disque (vide = refusées)
 	ExtractMaxGB  int      // place totale des extractions
 	HealthSamples int      // articles vérifiés (STAT) avant de déclarer une release lisible
+	UsageFile     string   // consommation par serveur et par jour (vide : en mémoire)
 }
 
 // Engine : connexions, cache et releases analysées.
@@ -59,6 +60,9 @@ func New(cfg Config) *Engine {
 		cfg.ExtractMaxGB = 200
 	}
 	e := &Engine{cfg: cfg, client: NewClient(cfg.Providers), cache: newSegCache(int64(cfg.CacheMB) << 20), rels: map[string]*Release{}}
+	if cfg.UsageFile != "" {
+		e.client.SetUsageFile(cfg.UsageFile)
+	}
 	if cfg.ExtractDir != "" {
 		e.ext = newExtractor(cfg.ExtractDir, int64(cfg.ExtractMaxGB)<<30)
 	}
@@ -66,8 +70,15 @@ func New(cfg Config) *Engine {
 	return e
 }
 
-// Client : accès direct aux serveurs (vérification des identifiants).
+// Client : accès direct aux serveurs (état, consommation, nouvelle liste).
 func (e *Engine) Client() *Client { return e.client }
+
+// SetPasswords : mots de passe d'archives essayés en plus (nouvelles analyses).
+func (e *Engine) SetPasswords(pw []string) {
+	e.mu.Lock()
+	e.cfg.Passwords = append([]string(nil), pw...)
+	e.mu.Unlock()
+}
 
 // PermanentError : la release ne sera jamais lisible (pas de vidéo, mot de passe inconnu,
 // articles disparus) ; une autre version doit être choisie.
@@ -197,7 +208,10 @@ func (e *Engine) Analyze(ctx context.Context, key string, data []byte, h Hint) (
 	if len(doc.Files) == 0 {
 		return nil, permanent("NZB vide")
 	}
-	pwds := passwords(doc, h, e.cfg.Passwords)
+	e.mu.Lock()
+	extra := e.cfg.Passwords
+	e.mu.Unlock()
+	pwds := passwords(doc, h, extra)
 
 	// Index par2 : vrais noms et tailles des fichiers aux noms brouillés.
 	var set *par2.Set

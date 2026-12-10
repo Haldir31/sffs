@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -35,7 +38,8 @@ func TestUsenetNativeResolve(t *testing.T) {
 			path: filepath.Join(dir, "state.json"), http: ix.Client(), busy: map[string]chan struct{}{},
 			nzbDir: dir, refs: map[string]*usenetRef{}, byKey: map[gateKey][]*usenetRef{},
 			st: usenetState{Jobs: map[string]*usenetJob{}, Dead: map[string]usenetDead{}, Budget: map[string]int{}}}
-		s.engine = usenetfs.New(usenetfs.Config{Providers: []usenetfs.Provider{{Name: "t", Host: srv.Host(), Port: srv.Port()}}})
+		s.cfg.Providers = []usenetfs.Provider{{Name: "t", Host: srv.Host(), Port: srv.Port()}}
+		s.engine = usenetfs.New(usenetfs.Config{Providers: s.cfg.Providers})
 		return s
 	}
 	s := newSvc()
@@ -81,5 +85,55 @@ func TestUsenetNativeResolve(t *testing.T) {
 	}
 	if got := read(s2, u2); !bytes.Equal(got, film[1000:2000001]) {
 		t.Fatal("contenu différent après redémarrage")
+	}
+}
+
+func TestUsenetServersEditing(t *testing.T) {
+	a := nntptest.Start(t, nntptest.Options{Username: "u", Password: "secret"})
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "usenet.json")
+	os.WriteFile(cfgPath, []byte(`{"indexers":[{"name":"IX","apikey":"k"}],"providers":[{"name":"A","host":"`+a.Host()+`","port":`+strconv.Itoa(a.Port())+`,"user":"u","pass":"secret","conns":4}]}`), 0o600)
+	s := &usenetSvc{cfgPath: cfgPath, cfg: usenetConfig{Providers: []usenetfs.Provider{{Name: "A", Host: a.Host(), Port: a.Port(), User: "u", Pass: "secret", Conns: 4}}}}
+	s.engine = usenetfs.New(usenetfs.Config{Providers: s.cfg.Providers})
+	if !s.native() {
+		t.Fatal("lecture directe inactive")
+	}
+	// Renommé, passé en secours, mot de passe non renvoyé par la page : gardé.
+	in := []serverInput{{Provider: usenetfs.Provider{Name: "A2", Host: a.Host(), Port: a.Port(), User: "u", Conns: 9, Backup: true}, PrevName: "A"}}
+	if d, err := s.testServer(context.Background(), in[0]); err != nil || d <= 0 {
+		t.Fatalf("test : %v", err)
+	}
+	pw := []string{" x ", "x", "y"}
+	if err := s.saveServers(in, &pw); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(cfgPath)
+	var doc struct {
+		Indexers  []map[string]any    `json:"indexers"`
+		Providers []usenetfs.Provider `json:"providers"`
+		Passwords []string            `json:"passwords"`
+	}
+	json.Unmarshal(raw, &doc)
+	if len(doc.Indexers) != 1 || len(doc.Providers) != 1 || doc.Providers[0].Pass != "secret" || !doc.Providers[0].Backup ||
+		doc.Providers[0].Conns != 9 || strings.Join(doc.Passwords, ",") != "x,y" {
+		t.Fatalf("usenet.json : %s", raw)
+	}
+	v := s.serversView()
+	b, _ := json.Marshal(v)
+	if strings.Contains(string(b), "secret") || !v.Servers[0].HasPass || v.Passwords != 2 {
+		t.Fatalf("vue : %s", b)
+	}
+	if st := s.engine.Client().States(); len(st) != 1 || st[0].Name != "A2" || !st[0].Backup || st[0].Max != 9 {
+		t.Fatalf("pas appliqué à chaud : %+v", st)
+	}
+	// Erreurs de saisie refusées, fichier intact.
+	bad := []serverInput{{Provider: usenetfs.Provider{Name: "B", Host: "h", Port: 0, Conns: 1}}}
+	if err := s.saveServers(bad, nil); err == nil {
+		t.Fatal("port 0 accepté")
+	}
+	// Tout désactivé : retour à InfiniDysk.
+	off := []serverInput{{Provider: usenetfs.Provider{Name: "A2", Host: a.Host(), Port: a.Port(), Conns: 9, Disabled: true}}}
+	if err := s.saveServers(off, nil); err != nil || s.native() {
+		t.Fatalf("désactivation : %v", err)
 	}
 }

@@ -28,6 +28,7 @@
       <button role="tab" data-tab="plays">Lectures</button>
       <button role="tab" data-tab="changes">Nouveautés</button>
       <button role="tab" data-tab="catalog">Catalogue</button>
+      <button role="tab" data-tab="usenet">Usenet</button>
       <button role="tab" data-tab="config">Configuration</button>
     </nav>
     <div class="top-right">
@@ -219,6 +220,77 @@
                 <tbody id="cat-files"></tbody>
               </table>
             </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="tab-usenet" class="tab" hidden>
+      <p class="muted" id="srv-off" hidden>Usenet est désactivé dans sffs (SFFS_USENET).</p>
+      <div class="grid" id="srv-on">
+        <article class="card wide">
+          <div class="card-head">
+            <h2>Serveurs</h2>
+            <span class="muted small" id="srv-mode"></span>
+          </div>
+          <p class="muted small">Les serveurs <b>principaux</b> se partagent les lectures. Un serveur de <b>secours</b> n'est interrogé que si aucun principal n'a l'article ou ne répond ; entre secours, l'ordre de la liste compte. Les changements s'appliquent tout de suite, sans redémarrer sffs.</p>
+          <div class="table-wrap">
+            <table class="servers">
+              <thead><tr><th>Serveur</th><th>Rôle</th><th>État</th><th class="num">Connexions</th><th class="num">Aujourd'hui</th><th class="num">Ce mois</th><th class="num">30 jours</th><th class="num">Absents (30 j)</th><th></th></tr></thead>
+              <tbody id="srv-rows"></tbody>
+            </table>
+          </div>
+          <p class="error" id="srv-error" role="alert"></p>
+          <button type="button" class="primary" id="srv-add">Ajouter un serveur</button>
+        </article>
+
+        <article class="card wide" id="srv-form-card" hidden>
+          <h2 id="srv-form-title">Serveur</h2>
+          <form id="srv-form" class="srv-form" autocomplete="off">
+            <label>Nom<input name="name" required maxlength="40"></label>
+            <label>Adresse<input name="host" required placeholder="news.exemple.com"></label>
+            <label>Port<input name="port" type="number" min="1" max="65535" required value="563"></label>
+            <label class="check"><input name="tls" type="checkbox" checked> TLS (SSL)</label>
+            <label>Utilisateur<input name="user" autocomplete="off"></label>
+            <label>Mot de passe<input name="pass" type="password" autocomplete="new-password" placeholder=""></label>
+            <label>Connexions<input name="conns" type="number" min="1" max="500" required value="20"></label>
+            <label>Rôle<select name="role"><option value="primary">Principal</option><option value="backup">Secours</option></select></label>
+            <label class="check"><input name="disabled" type="checkbox"> Désactivé</label>
+            <div class="form-actions">
+              <button type="submit" class="primary">Enregistrer</button>
+              <button type="button" class="ghost" id="srv-test">Tester la connexion</button>
+              <button type="button" class="ghost" id="srv-cancel">Annuler</button>
+              <span class="small" id="srv-test-result" role="status"></span>
+            </div>
+          </form>
+        </article>
+
+        <article class="card wide">
+          <div class="card-head">
+            <h2>Consommation par jour</h2>
+            <span class="muted small">30 derniers jours, données reçues des serveurs</span>
+          </div>
+          <div class="legend" id="usage-legend"></div>
+          <div class="usage-chart" id="usage-chart"></div>
+        </article>
+
+        <article class="card">
+          <h2>Mots de passe d'archives</h2>
+          <p class="muted small">Essayés sur les archives chiffrées, en plus de ceux du NZB et des <code>{{mot de passe}}</code> du nom de la release. <span id="pw-count"></span> Ils ne sont jamais réaffichés : la liste saisie ici remplace l'ancienne.</p>
+          <textarea id="pw-list" rows="4" placeholder="un mot de passe par ligne" autocomplete="off" spellcheck="false"></textarea>
+          <div class="form-actions">
+            <button type="button" class="primary" id="pw-save">Remplacer la liste</button>
+            <span class="small" id="pw-result" role="status"></span>
+          </div>
+        </article>
+
+        <article class="card">
+          <h2>Dernières lectures Usenet</h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Quand</th><th>Release</th><th>Résultat</th><th class="num">Durée</th></tr></thead>
+              <tbody id="srv-reads"></tbody>
+            </table>
           </div>
         </article>
       </div>

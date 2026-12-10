@@ -16,6 +16,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -91,6 +92,9 @@ func startUI(cfg config, wc watchConfig, dataDir string) *uiServer {
 	mux.Handle("POST /api/request", u.authOrKey(u.requestTitle))
 	mux.Handle("GET /api/request/status", u.authOrKey(u.requestStatus))
 	mux.Handle("GET /api/usenet", u.auth(u.usenetStatus))
+	mux.Handle("GET /api/usenet/servers", u.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, usenet.serversView()) }))
+	mux.Handle("PUT /api/usenet/servers", u.auth(u.usenetSaveServers))
+	mux.Handle("POST /api/usenet/servers/test", u.auth(u.usenetTestServer))
 	mux.Handle("GET /api/changes", u.auth(func(w http.ResponseWriter, r *http.Request) {
 		n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		writeJSON(w, stats.recentChanges(n))
@@ -436,4 +440,45 @@ func buildVersion() string {
 		rev += " (modifiée)"
 	}
 	return rev
+}
+
+// jsonBody : corps JSON d'une modification (le type exigé écarte les formulaires d'autres sites).
+func jsonBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		http.Error(w, "JSON attendu", http.StatusUnsupportedMediaType)
+		return false
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v); err != nil {
+		http.Error(w, "requête invalide", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func (u *uiServer) usenetSaveServers(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Servers   []serverInput `json:"servers"`
+		Passwords *[]string     `json:"passwords"`
+	}
+	if !jsonBody(w, r, &in) {
+		return
+	}
+	if err := usenet.saveServers(in.Servers, in.Passwords); err != nil {
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
+	writeJSON(w, usenet.serversView())
+}
+
+func (u *uiServer) usenetTestServer(w http.ResponseWriter, r *http.Request) {
+	var in serverInput
+	if !jsonBody(w, r, &in) {
+		return
+	}
+	d, err := usenet.testServer(r.Context(), in)
+	out := map[string]any{"ok": err == nil, "ms": d.Milliseconds()}
+	if err != nil {
+		out["error"] = err.Error()
+	}
+	writeJSON(w, out)
 }
