@@ -46,6 +46,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"sffs/internal/usenetfs"
 )
 
 const usenetPrefix = "usenet:"
@@ -76,15 +78,23 @@ type infiniDyskConfig struct {
 }
 
 type usenetConfig struct {
-	Indexers       []usenetIndexer  `json:"indexers"`
-	InfiniDysk     infiniDyskConfig `json:"infinidysk"`
-	PollMinutes    int              `json:"poll_minutes"`
-	SearchDaily    int              `json:"search_daily"`    // recherches texte (Silo) par jour
-	GrabsPer10Min  int              `json:"grabs_per_10min"` // NZB récupérés sur 10 minutes, tous indexeurs
-	ShowTitles     bool             `json:"show_usenet_titles"`
-	MaxRefs        int              `json:"max_refs"`
-	RetentionDays  int              `json:"retention_days"`
-	ImportTimeoutS int              `json:"import_timeout_s"`
+	Indexers   []usenetIndexer  `json:"indexers"`
+	InfiniDysk infiniDyskConfig `json:"infinidysk"`
+	// Lecture directe (usenetfs) : serveurs NNTP. Sans serveur, les NZB vont à InfiniDysk.
+	Providers    []usenetfs.Provider `json:"providers"`
+	Passwords    []string            `json:"passwords"`      // mots de passe d'archives essayés en plus
+	CacheMB      int                 `json:"cache_mb"`       // articles décodés en mémoire
+	ReadAhead    int                 `json:"read_ahead"`     // articles lus d'avance
+	ExtractDir   string              `json:"extract_dir"`    // archives compressées (vide : dataDir/extract)
+	ExtractMaxGB int                 `json:"extract_max_gb"` // place des extractions
+
+	PollMinutes    int  `json:"poll_minutes"`
+	SearchDaily    int  `json:"search_daily"`    // recherches texte (Silo) par jour
+	GrabsPer10Min  int  `json:"grabs_per_10min"` // NZB récupérés sur 10 minutes, tous indexeurs
+	ShowTitles     bool `json:"show_usenet_titles"`
+	MaxRefs        int  `json:"max_refs"`
+	RetentionDays  int  `json:"retention_days"`
+	ImportTimeoutS int  `json:"import_timeout_s"`
 }
 
 // usenetRef : une release connue par l'indexeur, sans son NZB.
@@ -112,10 +122,11 @@ func (r *usenetRef) key() string {
 
 // usenetJob : release confiée à InfiniDysk (fichiers présentés, taille réelle).
 type usenetJob struct {
-	NZO   string           `json:"nzo"`
-	Dir   string           `json:"dir"`   // dossier de la tâche sous content/<catégorie>/
-	Files map[string]int64 `json:"files"` // fichier vidéo -> taille
-	At    time.Time        `json:"at"`
+	Native bool             `json:"native,omitempty"` // lue directement (NZB dans nzbDir)
+	NZO    string           `json:"nzo"`
+	Dir    string           `json:"dir"`   // dossier de la tâche sous content/<catégorie>/
+	Files  map[string]int64 `json:"files"` // fichier vidéo -> taille
+	At     time.Time        `json:"at"`
 }
 
 type usenetDead struct {
@@ -146,7 +157,10 @@ type usenetSvc struct {
 	grabs []time.Time // NZB récupérés (fenêtre de 10 minutes)
 	busy  map[string]chan struct{}
 	want  chan gateKey
-	texts chan string
+
+	engine *usenetfs.Engine // lecture directe (nil : InfiniDysk)
+	nzbDir string           // NZB des releases lues directement
+	texts  chan string
 
 	// Suivi pour l'interface web (view).
 	events   []usenetEvent         // dernières récupérations de NZB
@@ -207,13 +221,29 @@ func configureUsenet(cfg config, dataDir string) {
 		want:  make(chan gateKey, 256),
 		texts: make(chan string, 32),
 	}
+	if len(uc.Providers) > 0 {
+		ext := uc.ExtractDir
+		if ext == "" {
+			ext = filepath.Join(dataDir, "extract")
+		}
+		s.nzbDir = filepath.Join(dataDir, "nzb")
+		os.MkdirAll(s.nzbDir, 0o700)
+		s.engine = usenetfs.New(usenetfs.Config{Providers: uc.Providers, Passwords: uc.Passwords, CacheMB: uc.CacheMB,
+			ReadAhead: uc.ReadAhead, ExtractDir: ext, ExtractMaxGB: uc.ExtractMaxGB})
+		var ps []string
+		for _, p := range uc.Providers {
+			ps = append(ps, p.Name)
+		}
+		log.Printf("usenet : lecture directe par %s", strings.Join(ps, ", "))
+		go s.checkProviders()
+	}
 	s.load()
 	usenet = s
 	names := make([]string, 0, len(uc.Indexers))
 	for _, ix := range uc.Indexers {
 		names = append(names, ix.Name)
 	}
-	log.Printf("usenet : %d références, %d releases dans InfiniDysk, indexeurs %s", len(s.refs), len(s.st.Jobs), strings.Join(names, ", "))
+	log.Printf("usenet : %d références, %d releases déjà lues, indexeurs %s", len(s.refs), len(s.st.Jobs), strings.Join(names, ", "))
 	go s.pollLoop()
 	go s.searchLoop()
 }
@@ -1130,7 +1160,7 @@ func (s *usenetSvc) resolveKey(ctx context.Context, key string, season, episode 
 	if dead || r == nil {
 		return "", errNotCached
 	}
-	if job != nil {
+	if job != nil && job.Native == (s.engine != nil) {
 		if u, ok := s.fileURL(job, v); ok {
 			return u, nil
 		}
@@ -1158,7 +1188,11 @@ func (s *usenetSvc) resolveKey(ctx context.Context, key string, season, episode 
 		}
 		return "", err
 	}
-	job, err = s.importNZB(ctx, r, nzb)
+	if s.engine != nil {
+		job, err = s.analyzeNZB(ctx, key, r, nzb)
+	} else {
+		job, err = s.importNZB(ctx, r, nzb)
+	}
 	if err != nil {
 		fail(err)
 		var perm permanentErr
@@ -1179,8 +1213,12 @@ func (s *usenetSvc) resolveKey(ctx context.Context, key string, season, episode 
 		s.markDead(key, "aucun fichier vidéo pour cet épisode")
 		return "", errNotCached
 	}
-	log.Printf("usenet : %s (%s) prêt dans InfiniDysk en %s", v.id, r.Indexer, time.Since(t0).Round(100*time.Millisecond))
-	s.note(&s.events, usenetEvent{At: time.Now(), What: r.Name, Indexer: r.Indexer, Result: "prêt dans InfiniDysk", OK: true, Ms: time.Since(t0).Milliseconds()})
+	where := "dans InfiniDysk"
+	if job.Native {
+		where = "en lecture directe"
+	}
+	log.Printf("usenet : %s (%s) prêt %s en %s", v.id, r.Indexer, where, time.Since(t0).Round(100*time.Millisecond))
+	s.note(&s.events, usenetEvent{At: time.Now(), What: r.Name, Indexer: r.Indexer, Result: "prêt " + where, OK: true, Ms: time.Since(t0).Milliseconds()})
 	return u, nil
 }
 
@@ -1398,11 +1436,18 @@ func pickJobFile(files map[string]int64, season, episode int) (string, bool) {
 	return best, best != ""
 }
 
-// fileURL : adresse WebDAV (avec identifiants) du fichier de la version, s'il est toujours présenté.
+// fileURL : adresse du fichier de la version : nzb://… en lecture directe, sinon WebDAV
+// d'InfiniDysk (avec identifiants) s'il y est toujours présenté.
 func (s *usenetSvc) fileURL(job *usenetJob, v *version) (string, bool) {
 	f, ok := pickJobFile(job.Files, v.season, v.episode)
 	if !ok {
 		return "", false
+	}
+	if job.Native {
+		if _, err := os.Stat(filepath.Join(s.nzbDir, job.Dir)); err != nil {
+			return "", false
+		}
+		return usenetfs.URL(job.Dir[:len(job.Dir)-len(".nzb")], f), true
 	}
 	local := filepath.Join(s.cfg.InfiniDysk.MountDir, "content", s.cfg.InfiniDysk.Category, job.Dir, f)
 	if _, err := os.Stat(local); err != nil {
@@ -1561,4 +1606,71 @@ func (s *usenetSvc) indexerOf(key string) string {
 		return r.Indexer
 	}
 	return ""
+}
+
+// ---------------------------------------------------------------- lecture directe
+
+// analyzeNZB garde le NZB et analyse la release (noms, archives, mots de passe, articles présents).
+func (s *usenetSvc) analyzeNZB(ctx context.Context, key string, r *usenetRef, nzb []byte) (*usenetJob, error) {
+	name := key + ".nzb"
+	if err := os.WriteFile(filepath.Join(s.nzbDir, name), nzb, 0o600); err != nil {
+		return nil, err
+	}
+	rel, err := s.engine.Analyze(ctx, key, nzb, usenetfs.Hint{Name: r.Name})
+	if err != nil {
+		var perm *usenetfs.PermanentError
+		if errors.As(err, &perm) {
+			os.Remove(filepath.Join(s.nzbDir, name))
+			return nil, permanentErr{perm.Msg}
+		}
+		return nil, err
+	}
+	files := map[string]int64{}
+	var how []string
+	for _, e := range rel.Entries {
+		files[e.Name] = e.Size
+		how = append(how, e.How)
+	}
+	log.Printf("usenet : %s : %d fichier(s) (%s)%s", r.Indexer, len(files), strings.Join(how, ", "),
+		map[bool]string{true: ", mot de passe", false: ""}[rel.Password])
+	return &usenetJob{Native: true, Dir: name, Files: files, At: time.Now().UTC()}, nil
+}
+
+// nzbSource : NZB d'une release déjà lue (relu après un redémarrage de sffs).
+func (s *usenetSvc) nzbSource(ctx context.Context, key string) ([]byte, usenetfs.Hint, error) {
+	b, err := os.ReadFile(filepath.Join(s.nzbDir, key+".nzb"))
+	if err != nil {
+		return nil, usenetfs.Hint{}, err
+	}
+	s.mu.Lock()
+	var h usenetfs.Hint
+	if r := s.refs[key]; r != nil {
+		h.Name = r.Name
+	}
+	s.mu.Unlock()
+	return b, h, nil
+}
+
+// transport : protocole nzb:// pour le lecteur d'octets (nil sans lecture directe).
+func (s *usenetSvc) transport() http.RoundTripper {
+	if s == nil || s.engine == nil {
+		return nil
+	}
+	return &usenetfs.Transport{E: s.engine, Source: s.nzbSource, OnPermanent: func(key string, err error) {
+		log.Printf("usenet : release %s illisible : %v", key, err)
+		s.markDead(key, err.Error())
+	}}
+}
+
+// checkProviders : connexion et identifiants de chaque serveur, au démarrage.
+func (s *usenetSvc) checkProviders() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	for name, err := range s.engine.Client().Check(ctx) {
+		if err != nil {
+			log.Printf("usenet : serveur %s : %v", name, redactErr(err))
+		} else {
+			log.Printf("usenet : serveur %s : connecté", name)
+		}
+	}
 }

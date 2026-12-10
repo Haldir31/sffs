@@ -42,6 +42,8 @@ import (
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
 	"github.com/jackc/pgx/v5"
+
+	"sffs/internal/usenetfs"
 )
 
 // ---------------------------------------------------------------- configuration
@@ -967,6 +969,15 @@ func dataTransport() *http.Transport {
 	return t
 }
 
+// dataTransportWithUsenet : dataTransport, plus les fichiers Usenet lus directement (nzb://).
+func dataTransportWithUsenet() *http.Transport {
+	t := dataTransport()
+	if rt := usenet.transport(); rt != nil {
+		t.RegisterProtocol(usenetfs.Scheme, rt)
+	}
+	return t
+}
+
 // resolve renvoie l'URL directe du débrideur pour une version (cache 2 h).
 func (r *resolver) resolve(ctx context.Context, v *version, fresh bool) (string, error) {
 	r.mu.Lock()
@@ -1753,7 +1764,7 @@ func main() {
 	st := &state{
 		cfg:   cfg,
 		res:   newResolver(cfg),
-		data:  &http.Client{Transport: dataTransport()},
+		data:  &http.Client{Transport: dataTransportWithUsenet()},
 		armed: map[string]time.Time{},
 	}
 	st.files = newStreamFiles(loadStreamTuning(), st.data)
