@@ -1,8 +1,8 @@
-From 97c1b0864d573212b1ec982f6afe39d18e02cc6f Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: haldir <haldir@localhost>
 Date: Tue, 8 Dec 2026 21:25:04 +0000
-Subject: [PATCH] sffs : bande originale, recherche par le titre seul et titres
- en mots entiers
+Subject: [PATCH 21/25] sffs : bande originale, recherche par le titre seul et
+ titres en mots entiers
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -162,5 +162,5 @@ index ccf2e6aaa..57a487a8a 100644
 +	}
 +}
 -- 
-2.56.1
+2.55.0
 

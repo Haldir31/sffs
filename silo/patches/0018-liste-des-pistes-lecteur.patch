@@ -1,7 +1,8 @@
-From 5c40a6e2025d4d633d009c5c1fdcfb88eb38695e Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: haldir <haldir@localhost>
 Date: Tue, 8 Dec 2026 07:47:51 +0000
-Subject: [PATCH] sffs : liste des pistes dans le lecteur des bandes originales
+Subject: [PATCH 18/25] sffs : liste des pistes dans le lecteur des bandes
+ originales
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -189,5 +190,5 @@ index bcb5c9c93..6382d8e70 100644
 +  );
 +}
 -- 
-2.56.1
+2.55.0
 

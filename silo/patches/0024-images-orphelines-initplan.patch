@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: haldir <haldir@localhost>
+Date: Sat, 12 Dec 2026 09:52:27 +0100
+Subject: [PATCH 24/25] =?UTF-8?q?sffs=20:=20dossiers=20d'images=20orphelin?=
+ =?UTF-8?q?s,=20lookup=20calcul=C3=A9=20une=20fois=20(InitPlan)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+filterUnreferencedImageDirs joignait la ligne lookup (jsonb des candidats)
+une fois par longueur ; le planificateur la matérialisait côté interne d'une
+boucle imbriquée, déversée sur disque (~435 Mo) et relue pour chacun des
+~800 000 chemins d'images : un scan restait bloqué des heures.
+Sous-requêtes scalaires : 6,6 s au lieu de plus de 2 min sur 30 000 candidats.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjz8yXVjVRENNs5wyRxr
+---
+ internal/catalog/folder_repo.go | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/internal/catalog/folder_repo.go b/internal/catalog/folder_repo.go
+index fcf32177f..91cb7cebd 100644
+--- a/internal/catalog/folder_repo.go
++++ b/internal/catalog/folder_repo.go
+@@ -1500,11 +1500,15 @@ func filterUnreferencedImageDirs(ctx context.Context, q rowQuerier, dirs, deleti
+ 			SELECT x.still_path FROM media_extras x
+ 				WHERE NOT (x.parent_id = ANY($2::text[])) AND x.still_path <> ''
+ 		), referenced AS (
++			-- keys and lens are scalar subqueries, so each is computed once as an
++			-- InitPlan parameter. Joined as a row, lookup was repeated once per
++			-- length and materialized as the inner side of a nested loop: with
++			-- thousands of candidates that inner side spilled hundreds of MB to
++			-- disk and was read back for every referenced path.
+ 			SELECT DISTINCT left(p.path, n) AS dir
+ 			FROM referenced_path p
+-			CROSS JOIN lookup
+-			CROSS JOIN LATERAL unnest(lookup.lens) AS n
+-			WHERE substr(p.path, n, 1) = '/' AND lookup.keys ? left(p.path, n)
++			CROSS JOIN unnest((SELECT lens FROM lookup)) AS n
++			WHERE substr(p.path, n, 1) = '/' AND (SELECT keys FROM lookup) ? left(p.path, n)
+ 		)
+ 		SELECT DISTINCT c.dir
+ 		FROM unnest($1::text[]) AS c(dir)
+-- 
+2.55.0
+

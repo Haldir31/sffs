@@ -1,8 +1,8 @@
-From 9b3cdbca3d05c75930614f99a222716a02ba519c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: haldir <haldir@localhost>
 Date: Tue, 8 Dec 2026 07:08:06 +0000
-Subject: [PATCH] sffs : bande originale lue en entier avec Deezer, sans Apple
- Music
+Subject: [PATCH 14/25] sffs : bande originale lue en entier avec Deezer, sans
+ Apple Music
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -43,10 +43,10 @@ Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
  create mode 100644 internal/soundtrack/deezerstream.go
 
 diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
-index f38b44472..32b77ccf1 100644
+index 2f8795f41..7338ee829 100644
 --- a/contracts/api/v2/openapi.json
 +++ b/contracts/api/v2/openapi.json
-@@ -61634,26 +61634,23 @@
+@@ -62544,26 +62544,23 @@
              "$ref": "#/components/schemas/SffsSoundtrackAlbum",
              "description": "Absent when no soundtrack album is found"
            },
@@ -79,7 +79,7 @@ index f38b44472..32b77ccf1 100644
            "artist": {
              "type": "string"
            },
-@@ -61664,7 +61661,7 @@
+@@ -62574,7 +62571,7 @@
              "type": "string"
            },
            "source": {
@@ -88,7 +88,7 @@ index f38b44472..32b77ccf1 100644
              "type": "string"
            },
            "title": {
-@@ -61696,6 +61693,11 @@
+@@ -62606,6 +62603,11 @@
            "artist": {
              "type": "string"
            },
@@ -100,7 +100,7 @@ index f38b44472..32b77ccf1 100644
            "duration": {
              "format": "int64",
              "type": "integer"
-@@ -258722,6 +258724,141 @@
+@@ -262330,6 +262332,141 @@
          "x-silo-class": "authenticated"
        }
      },
@@ -243,10 +243,10 @@ index f38b44472..32b77ccf1 100644
        "post": {
          "operationId": "createShuffle",
 diff --git a/go.mod b/go.mod
-index 2bfca0845..d937b26f9 100644
+index f0b949d47..03af4a6b8 100644
 --- a/go.mod
 +++ b/go.mod
-@@ -4,6 +4,7 @@ go 1.27.4
+@@ -4,6 +4,7 @@ go 1.27.5
  
  require (
  	filippo.io/age v1.3.2
@@ -254,7 +254,7 @@ index 2bfca0845..d937b26f9 100644
  	github.com/DataDog/go-sqllexer v0.2.5
  	github.com/SherClockHolmes/webpush-go v1.4.0
  	github.com/Silo-Server/silo-plugin-sdk v0.40.0
-@@ -106,6 +107,7 @@ require (
+@@ -107,6 +108,7 @@ require (
  	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.2 // indirect
  	github.com/axiomhq/hyperloglog v0.2.6 // indirect
  	github.com/beorn7/perks v1.0.1 // indirect
@@ -262,7 +262,7 @@ index 2bfca0845..d937b26f9 100644
  	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
  	github.com/cespare/xxhash/v2 v2.3.0 // indirect
  	github.com/cloudflare/circl v1.6.3 // indirect
-@@ -119,6 +121,9 @@ require (
+@@ -120,6 +122,9 @@ require (
  	github.com/fatih/color v1.19.0 // indirect
  	github.com/fxamacker/cbor/v2 v2.9.3 // indirect
  	github.com/gaissmai/bart v0.29.0 // indirect
@@ -273,7 +273,7 @@ index 2bfca0845..d937b26f9 100644
  	github.com/go-json-experiment/json v0.0.0-20260820222146-c27c302e5fc3 // indirect
  	github.com/go-logr/logr v1.4.4 // indirect
 diff --git a/go.sum b/go.sum
-index d51510091..24a821bbc 100644
+index 8ae1a00ed..b8d6f76a2 100644
 --- a/go.sum
 +++ b/go.sum
 @@ -42,6 +42,8 @@ github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/internal v1.2.0 h1:nCYfg
@@ -307,7 +307,7 @@ index d51510091..24a821bbc 100644
  github.com/go-jose/go-jose/v4 v4.1.6 h1:sNRkftxFJxwsILiQukqp5z83QBSmntVwmgRY7AqBDO4=
  github.com/go-jose/go-jose/v4 v4.1.6/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
  github.com/go-json-experiment/json v0.0.0-20260820222146-c27c302e5fc3 h1:UADEEmDKgfXbtnGJZ97beY5XLo9ZechG1nlU4KnRrkE=
-@@ -823,6 +833,7 @@ golang.org/x/text v0.3.0/go.mod h1:NqM8EUOU14njkJ3fqMW+pc6Ldnwhi/IjpwHt7yyuwOQ=
+@@ -827,6 +837,7 @@ golang.org/x/text v0.3.0/go.mod h1:NqM8EUOU14njkJ3fqMW+pc6Ldnwhi/IjpwHt7yyuwOQ=
  golang.org/x/text v0.3.3/go.mod h1:5Zoc/QRtKVWzQhOtBMvqHzDpF6irO9z98xDceosuGiQ=
  golang.org/x/text v0.3.6/go.mod h1:5Zoc/QRtKVWzQhOtBMvqHzDpF6irO9z98xDceosuGiQ=
  golang.org/x/text v0.3.7/go.mod h1:u+2+/6zg+i71rQMx5EYifcz6MCKuco9NR6JIITiCfzQ=
@@ -454,10 +454,10 @@ index afe57b577..f7c418844 100644
 +	}))
  }
 diff --git a/internal/server/frontend.go b/internal/server/frontend.go
-index 178a3c949..48107ff48 100644
+index 99c635cfa..620bccb5b 100644
 --- a/internal/server/frontend.go
 +++ b/internal/server/frontend.go
-@@ -66,8 +66,7 @@ const frontendContentSecurityPolicy = "default-src 'self'; " +
+@@ -69,8 +69,7 @@ const frontendContentSecurityPolicy = "default-src 'self'; " +
  	"media-src 'self' blob: http: https:; " +
  	"connect-src 'self' ws: wss: http: https:; " +
  	"worker-src 'self' blob:; " +
@@ -1408,5 +1408,5 @@ index 756568748..5f545648f 100644
                  </li>
                ))}
 -- 
-2.56.1
+2.55.0
 

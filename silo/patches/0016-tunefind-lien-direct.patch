@@ -1,8 +1,8 @@
-From 40ad176ddf2651d3893295199c387d252bb82f08 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: haldir <haldir@localhost>
 Date: Tue, 8 Dec 2026 07:35:06 +0000
-Subject: [PATCH] =?UTF-8?q?sffs=20:=20lien=20direct=20vers=20la=20page=20T?=
- =?UTF-8?q?unefind=20du=20film=20ou=20de=20la=20s=C3=A9rie?=
+Subject: [PATCH 16/25] =?UTF-8?q?sffs=20:=20lien=20direct=20vers=20la=20pa?=
+ =?UTF-8?q?ge=20Tunefind=20du=20film=20ou=20de=20la=20s=C3=A9rie?=
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -30,10 +30,10 @@ Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
  8 files changed, 118 insertions(+), 6 deletions(-)
 
 diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
-index d6af91be0..39912ee39 100644
+index 996afdd09..be2ee5db4 100644
 --- a/contracts/api/v2/openapi.json
 +++ b/contracts/api/v2/openapi.json
-@@ -258633,6 +258633,20 @@
+@@ -262241,6 +262241,20 @@
                "minimum": 0,
                "type": "integer"
              }
@@ -187,10 +187,10 @@ index 2e3758618..ccf2e6aaa 100644
 +	}
 +}
 diff --git a/web/src/pages/ItemDetail/EpisodeContent.tsx b/web/src/pages/ItemDetail/EpisodeContent.tsx
-index afc22ddbf..ff83a2139 100644
+index 1979ecbb6..27c985ff0 100644
 --- a/web/src/pages/ItemDetail/EpisodeContent.tsx
 +++ b/web/src/pages/ItemDetail/EpisodeContent.tsx
-@@ -130,6 +130,8 @@ export default function EpisodeContent({
+@@ -136,6 +136,8 @@ export default function EpisodeContent({
      libraryId,
    );
    const overviewSource = hasOwnOverview ? item : series;
@@ -199,7 +199,7 @@ index afc22ddbf..ff83a2139 100644
    const { translating: overviewTranslating, onTranslate: onTranslateOverview } =
      useOnViewTranslation(overviewSource);
    // Episode tabs describe the episodes the video plays, so they follow the
-@@ -553,8 +555,10 @@ export default function EpisodeContent({
+@@ -561,8 +563,10 @@ export default function EpisodeContent({
          {item.series_title && (
            <SoundtrackSection
              title={item.series_title}
@@ -211,10 +211,10 @@ index afc22ddbf..ff83a2139 100644
          )}
        </div>
 diff --git a/web/src/pages/ItemDetail/MovieContent.tsx b/web/src/pages/ItemDetail/MovieContent.tsx
-index 2a91fd437..572bcd812 100644
+index b4da00372..3adb71f65 100644
 --- a/web/src/pages/ItemDetail/MovieContent.tsx
 +++ b/web/src/pages/ItemDetail/MovieContent.tsx
-@@ -425,7 +425,7 @@ export default function MovieContent({
+@@ -450,7 +450,7 @@ export default function MovieContent({
        {item.videos && item.videos.length > 0 && <TrailersSection videos={item.videos} />}
  
        {/* sffs : bande originale */}
@@ -224,10 +224,10 @@ index 2a91fd437..572bcd812 100644
        <MovieBoxSetRow contentId={item.content_id} libraryId={libraryId} />
  
 diff --git a/web/src/pages/ItemDetail/SeriesContent.tsx b/web/src/pages/ItemDetail/SeriesContent.tsx
-index 5ddc928de..ce4c6edba 100644
+index a3d2341da..e3d1f0433 100644
 --- a/web/src/pages/ItemDetail/SeriesContent.tsx
 +++ b/web/src/pages/ItemDetail/SeriesContent.tsx
-@@ -364,7 +364,7 @@ export default function SeriesContent({
+@@ -361,7 +361,7 @@ export default function SeriesContent({
        {item.videos && item.videos.length > 0 && <TrailersSection videos={item.videos} />}
  
        {/* sffs : bande originale */}
@@ -265,5 +265,5 @@ index c68f934c8..feca54e8b 100644
    const { data } = useQuery({
      queryKey: ["sffs-soundtrack", q],
 -- 
-2.56.1
+2.55.0
 

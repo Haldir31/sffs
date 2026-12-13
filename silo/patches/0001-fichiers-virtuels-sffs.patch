@@ -1,7 +1,7 @@
-From a4ee11163d47ac5be031581d1d8de5a67a65893a Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Mon, 26 Oct 2026 12:40:33 +0000
-Subject: [PATCH 01/13] =?UTF-8?q?sffs=20:=20reconna=C3=AEtre=20les=20fichi?=
+Subject: [PATCH 01/25] =?UTF-8?q?sffs=20:=20reconna=C3=AEtre=20les=20fichi?=
  =?UTF-8?q?ers=20virtuels=20StreamFusion=20et=20les=20armer=20avant=20lect?=
  =?UTF-8?q?ure?=
 MIME-Version: 1.0
@@ -26,7 +26,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 internal/sfvirtual/sfvirtual.go
 
 diff --git a/internal/api/handlers/playback.go b/internal/api/handlers/playback.go
-index 7bccb66a0..9198e3dc3 100644
+index af75d37bb..30baaf035 100644
 --- a/internal/api/handlers/playback.go
 +++ b/internal/api/handlers/playback.go
 @@ -42,6 +42,7 @@ import (
@@ -37,7 +37,7 @@ index 7bccb66a0..9198e3dc3 100644
  	"github.com/Silo-Server/silo-server/internal/streamtelemetry"
  	"github.com/Silo-Server/silo-server/internal/streamtoken"
  	"github.com/Silo-Server/silo-server/internal/subtitles"
-@@ -547,6 +548,8 @@ func (h *PlaybackHandler) ensurePlaybackProbe(ctx context.Context, file *models.
+@@ -548,6 +549,8 @@ func (h *PlaybackHandler) ensurePlaybackProbe(ctx context.Context, file *models.
  	if h == nil || h.ProbeEnsurer == nil || file == nil {
  		return file
  	}
@@ -88,10 +88,10 @@ index beb483ba7..a9a469821 100644
  	if err != nil {
  		if os.IsNotExist(err) {
 diff --git a/internal/scanner/scanner.go b/internal/scanner/scanner.go
-index ef3c75ff0..f1e998ca2 100644
+index 1a290e4e5..a612d0305 100644
 --- a/internal/scanner/scanner.go
 +++ b/internal/scanner/scanner.go
-@@ -26,6 +26,7 @@ import (
+@@ -27,6 +27,7 @@ import (
  	"github.com/Silo-Server/silo-server/internal/naming"
  	"github.com/Silo-Server/silo-server/internal/pathscope"
  	"github.com/Silo-Server/silo-server/internal/rootcheck"
@@ -99,7 +99,7 @@ index ef3c75ff0..f1e998ca2 100644
  	"github.com/Silo-Server/silo-server/internal/themesongs"
  )
  
-@@ -4412,6 +4413,10 @@ func applyProbeData(mf *models.MediaFile, probe *ProbeData, probeSource string)
+@@ -4647,6 +4648,10 @@ func applyProbeData(mf *models.MediaFile, probe *ProbeData, probeSource string)
  // gatherHints computes the OSHash for a media file.
  func (s *Scanner) gatherHints(filePath string) FileHints {
  	hints := FileHints{}
@@ -110,7 +110,7 @@ index ef3c75ff0..f1e998ca2 100644
  	hash, err := ComputeOSHash(filePath)
  	if err != nil {
  		slog.Warn("scanner: OSHash computation failed", "path", filePath, "error", err)
-@@ -4431,6 +4436,9 @@ const probeSourceLocal = "local"
+@@ -4666,6 +4671,9 @@ const probeSourceLocal = "local"
  // these bytes (probeRejectionStands); see markedProbeLimits.
  func (s *Scanner) probeFile(ctx context.Context, filePath string, marked bool) (probe *ProbeData, probeSource string, rejected bool) {
  	probeSource = probeSourceLocal
@@ -314,5 +314,5 @@ index 000000000..374d79c9d
 +	_, _ = getxattr(path, attrArm)
 +}
 -- 
-2.56.1
+2.55.0
 

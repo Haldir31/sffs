@@ -1,7 +1,7 @@
-From a093b97da1645e4b7bf60c0b3340f1419c43b956 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: haldir <haldir@localhost>
 Date: Tue, 8 Dec 2026 07:37:14 +0000
-Subject: [PATCH] sffs : lecteur persistant des bandes originales
+Subject: [PATCH 17/25] sffs : lecteur persistant des bandes originales
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -32,10 +32,10 @@ Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
  create mode 100644 web/src/soundtrack/SoundtrackPlayer.tsx
 
 diff --git a/web/src/App.tsx b/web/src/App.tsx
-index 00a6663b1..7d7463049 100644
+index aa379eb04..e91763160 100644
 --- a/web/src/App.tsx
 +++ b/web/src/App.tsx
-@@ -58,6 +58,7 @@ import {
+@@ -57,6 +57,7 @@ import {
    WatchPlaybackProvider,
  } from "@/playback/WatchPlaybackChrome";
  import { AudiobookPlaybackProvider } from "@/pages/audiobooks/player/audiobookPlaybackContext";
@@ -43,7 +43,7 @@ index 00a6663b1..7d7463049 100644
  import {
    buildLegacyBrowseCatalogHref,
    buildPersonalCatalogHref,
-@@ -1041,6 +1042,8 @@ function AppShell() {
+@@ -1056,6 +1057,8 @@ function AppShell() {
                  <DateTimeFormatProvider>
                    <WatchPlaybackProvider>
                      <AudiobookPlaybackProvider>
@@ -52,7 +52,7 @@ index 00a6663b1..7d7463049 100644
                        <RealtimeEventsProvider>
                          <PlaybackCapabilityPrewarmer />
                          <RouteChunkPrewarmer />
-@@ -1060,6 +1063,7 @@ function AppShell() {
+@@ -1075,6 +1078,7 @@ function AppShell() {
                          <WatchPlaybackBar />
                          <Toaster />
                        </RealtimeEventsProvider>
@@ -61,10 +61,10 @@ index 00a6663b1..7d7463049 100644
                    </WatchPlaybackProvider>
                  </DateTimeFormatProvider>
 diff --git a/web/src/app.css b/web/src/app.css
-index 8f57587d9..ee77a7e53 100644
+index 0c73f4c6c..d540abf87 100644
 --- a/web/src/app.css
 +++ b/web/src/app.css
-@@ -2685,7 +2685,7 @@ html[data-navigation-direction]::view-transition-new(main-content) {
+@@ -2686,7 +2686,7 @@ html[data-navigation-direction]::view-transition-new(main-content) {
         bar shows. useRootHeightProperty measures each bar, bottom inset
         included, on the root while it shows. The audiobook bar's height stays
         while Now Listening covers it, until playback ends. */
@@ -74,7 +74,7 @@ index 8f57587d9..ee77a7e53 100644
         route, and ImpersonationBanner measures its height here while it shows.
         Anything else pinned near the top of the viewport (the phone headers,
 diff --git a/web/src/components/Layout.tsx b/web/src/components/Layout.tsx
-index 1b5c17054..ec534b31d 100644
+index ecf40d25d..ebb79ed9b 100644
 --- a/web/src/components/Layout.tsx
 +++ b/web/src/components/Layout.tsx
 @@ -33,6 +33,7 @@ import { prefetchCatalog } from "@/pages/catalogRoute";
@@ -85,7 +85,7 @@ index 1b5c17054..ec534b31d 100644
  import { useImmediateSidebarCollapse } from "@/hooks/useImmediateSidebarCollapse";
  import { prefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
  import SidebarItemNavigationProvider from "@/components/SidebarItemNavigationProvider";
-@@ -116,7 +117,8 @@ export default function Layout({ children }: LayoutProps) {
+@@ -118,7 +119,8 @@ export default function Layout({ children }: LayoutProps) {
    const showAdminActivity = useIsActingAdmin() && criticalContentLoaded;
    const { isBackgroundBarVisible } = useWatchPlaybackController();
    const audiobookPlayback = useAudiobookPlaybackController();
@@ -609,5 +609,5 @@ index 000000000..bcb5c9c93
 +  );
 +}
 -- 
-2.56.1
+2.55.0
 

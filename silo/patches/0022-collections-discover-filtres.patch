@@ -1,9 +1,9 @@
-From b2c30f3f102d0b0ae8fe6f004f7f40d4f1aa42ac Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: haldir <haldir@localhost>
 Date: Tue, 8 Dec 2026 22:36:58 +0000
-Subject: [PATCH] =?UTF-8?q?sffs=20:=20collections=20TMDB=20Discover=20filt?=
- =?UTF-8?q?r=C3=A9es=20par=20studio,=20cha=C3=AEne,=20mot-cl=C3=A9,=20pays?=
- =?UTF-8?q?=20et=20plateforme?=
+Subject: [PATCH 22/25] =?UTF-8?q?sffs=20:=20collections=20TMDB=20Discover?=
+ =?UTF-8?q?=20filtr=C3=A9es=20par=20studio,=20cha=C3=AEne,=20mot-cl=C3=A9,?=
+ =?UTF-8?q?=20pays=20et=20plateforme?=
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -25,10 +25,10 @@ Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
  create mode 100644 internal/metadata/tmdb/discover_sffs_test.go
 
 diff --git a/internal/api/router.go b/internal/api/router.go
-index d07270bd0..44b998472 100644
+index 6787ec26e..fdec931a1 100644
 --- a/internal/api/router.go
 +++ b/internal/api/router.go
-@@ -3956,6 +3956,14 @@ func (a *tmdbDiscoverAdapter) Discover(ctx context.Context, mediaType string, pa
+@@ -4027,6 +4027,14 @@ func (a *tmdbDiscoverAdapter) Discover(ctx context.Context, mediaType string, pa
  		WithRuntimeLte:   params.WithRuntimeLte,
  		OriginalLanguage: params.OriginalLanguage,
  		Limit:            limit,
@@ -158,5 +158,5 @@ index 1d45960ff..a5e485362 100644
  
  // ExternalIDs holds cross-references used for matching collection entries.
 -- 
-2.56.1
+2.55.0
 

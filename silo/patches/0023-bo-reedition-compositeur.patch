@@ -1,8 +1,8 @@
-From dffbb112847508abfd4107e4bb7c08d538ba5c40 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: haldir <haldir@localhost>
 Date: Wed, 9 Dec 2026 14:54:46 +0000
-Subject: [PATCH] =?UTF-8?q?sffs=20:=20bande=20originale=20d'un=20film=20an?=
- =?UTF-8?q?cien=20r=C3=A9=C3=A9dit=C3=A9e=20(compositeur=20TMDB)?=
+Subject: [PATCH 23/25] =?UTF-8?q?sffs=20:=20bande=20originale=20d'un=20fil?=
+ =?UTF-8?q?m=20ancien=20r=C3=A9=C3=A9dit=C3=A9e=20(compositeur=20TMDB)?=
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -24,10 +24,10 @@ Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
  6 files changed, 111 insertions(+), 6 deletions(-)
 
 diff --git a/internal/api/router.go b/internal/api/router.go
-index 44b998472..83a3f083c 100644
+index fdec931a1..5fdb3911d 100644
 --- a/internal/api/router.go
 +++ b/internal/api/router.go
-@@ -541,6 +541,7 @@ func newChiRouter(deps Dependencies) chi.Router {
+@@ -543,6 +543,7 @@ func newChiRouter(deps Dependencies) chi.Router {
  		}
  		deps.TMDB = tmdb.NewClient(tmdbAPIKey, tmdb.RequestsPerSecond)
  	}
@@ -276,5 +276,5 @@ index 57a487a8a..3b9533d43 100644
 +	}
 +}
 -- 
-2.56.1
+2.55.0
 

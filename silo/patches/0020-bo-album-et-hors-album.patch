@@ -1,8 +1,8 @@
-From 7bb39fac22cdc5f7c5f490ffb39c29c9c47a4c49 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: haldir <haldir@localhost>
 Date: Tue, 8 Dec 2026 11:29:57 +0000
-Subject: [PATCH] sffs : bande originale, distinguer l'album des chansons hors
- album, sans lien Tunefind
+Subject: [PATCH 20/25] sffs : bande originale, distinguer l'album des chansons
+ hors album, sans lien Tunefind
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
@@ -151,5 +151,5 @@ index 9f47b130a..01dd6da6c 100644
              <TrackRows
                rows={sceneSongs.map((s) => ({
 -- 
-2.56.1
+2.55.0
 

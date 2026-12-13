@@ -1,8 +1,8 @@
-From d2faec9253fc72c48a3f1a3e6a3bd7fd8885207d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: haldir <haldir@localhost>
 Date: Tue, 8 Dec 2026 08:22:31 +0000
-Subject: [PATCH] sffs : chansons entendues (API Tunefind) dans la section
- bande originale
+Subject: [PATCH 19/25] sffs : chansons entendues (API Tunefind) dans la
+ section bande originale
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -37,10 +37,10 @@ Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
  create mode 100644 internal/soundtrack/tunefind.go
 
 diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
-index 39912ee39..5cd642eb1 100644
+index be2ee5db4..a1b727e6b 100644
 --- a/contracts/api/v2/openapi.json
 +++ b/contracts/api/v2/openapi.json
-@@ -61638,6 +61638,13 @@
+@@ -62548,6 +62548,13 @@
              "description": "The server streams whole Deezer tracks",
              "type": "boolean"
            },
@@ -54,7 +54,7 @@ index 39912ee39..5cd642eb1 100644
            "tunefind_url": {
              "type": "string"
            }
-@@ -61687,6 +61694,53 @@
+@@ -62597,6 +62604,53 @@
          ],
          "type": "object"
        },
@@ -108,7 +108,7 @@ index 39912ee39..5cd642eb1 100644
        "SffsSoundtrackTrack": {
          "additionalProperties": false,
          "properties": {
-@@ -258647,6 +258701,31 @@
+@@ -262255,6 +262309,31 @@
                ],
                "type": "string"
              }
@@ -528,10 +528,10 @@ index 000000000..7f46ec0bc
 +	return json.NewDecoder(res.Body).Decode(out)
 +}
 diff --git a/web/src/pages/ItemDetail/EpisodeContent.tsx b/web/src/pages/ItemDetail/EpisodeContent.tsx
-index ff83a2139..3731cb0ae 100644
+index 27c985ff0..ce9d9b257 100644
 --- a/web/src/pages/ItemDetail/EpisodeContent.tsx
 +++ b/web/src/pages/ItemDetail/EpisodeContent.tsx
-@@ -559,6 +559,8 @@ export default function EpisodeContent({
+@@ -567,6 +567,8 @@ export default function EpisodeContent({
              year={item.air_date?.slice(0, 4)}
              season={item.season_number ?? undefined}
              kind="show"
@@ -541,10 +541,10 @@ index ff83a2139..3731cb0ae 100644
          )}
        </div>
 diff --git a/web/src/pages/ItemDetail/MovieContent.tsx b/web/src/pages/ItemDetail/MovieContent.tsx
-index 572bcd812..027fe9ee3 100644
+index 3adb71f65..189fc2af2 100644
 --- a/web/src/pages/ItemDetail/MovieContent.tsx
 +++ b/web/src/pages/ItemDetail/MovieContent.tsx
-@@ -425,7 +425,7 @@ export default function MovieContent({
+@@ -450,7 +450,7 @@ export default function MovieContent({
        {item.videos && item.videos.length > 0 && <TrailersSection videos={item.videos} />}
  
        {/* sffs : bande originale */}
@@ -554,10 +554,10 @@ index 572bcd812..027fe9ee3 100644
        <MovieBoxSetRow contentId={item.content_id} libraryId={libraryId} />
  
 diff --git a/web/src/pages/ItemDetail/SeriesContent.tsx b/web/src/pages/ItemDetail/SeriesContent.tsx
-index ce4c6edba..4401f75f2 100644
+index e3d1f0433..6c07aab49 100644
 --- a/web/src/pages/ItemDetail/SeriesContent.tsx
 +++ b/web/src/pages/ItemDetail/SeriesContent.tsx
-@@ -364,7 +364,7 @@ export default function SeriesContent({
+@@ -361,7 +361,7 @@ export default function SeriesContent({
        {item.videos && item.videos.length > 0 && <TrailersSection videos={item.videos} />}
  
        {/* sffs : bande originale */}
@@ -921,5 +921,5 @@ index 6395003b6..9f47b130a 100644
    );
  }
 -- 
-2.56.1
+2.55.0
 

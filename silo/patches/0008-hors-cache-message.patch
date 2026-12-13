@@ -1,7 +1,7 @@
-From 29eb0f4ca9eae7590832612a0b3f32c5127b3bba Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Wed, 28 Oct 2026 11:23:04 +0000
-Subject: [PATCH 08/13] =?UTF-8?q?sffs=20:=20une=20version=20hors=20cache?=
+Subject: [PATCH 08/25] =?UTF-8?q?sffs=20:=20une=20version=20hors=20cache?=
  =?UTF-8?q?=20n'est=20plus=20annonc=C3=A9e=20comme=20ab=C3=AEm=C3=A9e?=
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -141,5 +141,5 @@ index aadd8a2cf..4756c3d9e 100644
        return {
          title: t("web.player.error.sourceMetadataIncomplete.title"),
 -- 
-2.56.1
+2.55.0
 

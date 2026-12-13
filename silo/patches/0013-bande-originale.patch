@@ -1,7 +1,7 @@
-From 906f72ac02c5e00612f86bd3a0d91cf63dcaca69 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 20:23:43 +0000
-Subject: [PATCH 13/13] sffs : bande originale dans les fiches (Deezer, Apple
+Subject: [PATCH 13/25] sffs : bande originale dans les fiches (Deezer, Apple
  Music, lien Tunefind)
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -44,10 +44,10 @@ Claude-Session: https://claude.ai/code/session_01QiNjz8ENRovRK1ZntjpaNw
  create mode 100644 web/src/pages/ItemDetail/components/SoundtrackSection.tsx
 
 diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
-index 9596e0ea9..f38b44472 100644
+index 1bb5f62fe..2f8795f41 100644
 --- a/contracts/api/v2/openapi.json
 +++ b/contracts/api/v2/openapi.json
-@@ -61627,6 +61627,96 @@
+@@ -62537,6 +62537,96 @@
          ],
          "type": "object"
        },
@@ -144,7 +144,7 @@ index 9596e0ea9..f38b44472 100644
        "Shuffle": {
          "additionalProperties": false,
          "properties": {
-@@ -258486,6 +258576,152 @@
+@@ -262094,6 +262184,152 @@
          "x-silo-service-backed": true
        }
      },
@@ -298,10 +298,10 @@ index 9596e0ea9..f38b44472 100644
        "post": {
          "operationId": "createShuffle",
 diff --git a/internal/apiv2/document.go b/internal/apiv2/document.go
-index c2fc14d2a..2e6179286 100644
+index 59f7f8964..10442581b 100644
 --- a/internal/apiv2/document.go
 +++ b/internal/apiv2/document.go
-@@ -624,6 +624,7 @@ func registerAll(reg *Registry) {
+@@ -628,6 +628,7 @@ func registerAll(reg *Registry) {
  	registerPersonalCollections(reg)
  	registerAdminProfileCollections(reg)
  	registerAdminCollections(reg)
@@ -395,10 +395,10 @@ index 000000000..afe57b577
 +		})
 +}
 diff --git a/internal/server/frontend.go b/internal/server/frontend.go
-index 48107ff48..178a3c949 100644
+index 620bccb5b..99c635cfa 100644
 --- a/internal/server/frontend.go
 +++ b/internal/server/frontend.go
-@@ -66,7 +66,8 @@ const frontendContentSecurityPolicy = "default-src 'self'; " +
+@@ -69,7 +69,8 @@ const frontendContentSecurityPolicy = "default-src 'self'; " +
  	"media-src 'self' blob: http: https:; " +
  	"connect-src 'self' ws: wss: http: https:; " +
  	"worker-src 'self' blob:; " +
@@ -949,15 +949,15 @@ index 000000000..3a4cb765f
 +	}
 +}
 diff --git a/web/src/pages/ItemDetail/EpisodeContent.tsx b/web/src/pages/ItemDetail/EpisodeContent.tsx
-index 5e905bd27..afc22ddbf 100644
+index 162891fef..1979ecbb6 100644
 --- a/web/src/pages/ItemDetail/EpisodeContent.tsx
 +++ b/web/src/pages/ItemDetail/EpisodeContent.tsx
 @@ -1,3 +1,4 @@
 +import SoundtrackSection from "./components/SoundtrackSection";
- import { useCallback, useMemo, useState } from "react";
+ import { lazy, Suspense, useCallback, useMemo, useState } from "react";
  import { episodeAirDateLabel, episodeSubtitle } from "@/lib/episodeCardLabels";
  import { useLocation, useNavigate } from "react-router";
-@@ -547,6 +548,15 @@ export default function EpisodeContent({
+@@ -555,6 +556,15 @@ export default function EpisodeContent({
          )}
  
          {item.crew && item.crew.length > 0 && <CrewList crew={item.crew} />}
@@ -974,10 +974,10 @@ index 5e905bd27..afc22ddbf 100644
        {canCurateMetadata && editOpen && (
          <ItemMetadataDialogLoader item={item} onClose={() => setEditOpen(false)} />
 diff --git a/web/src/pages/ItemDetail/MovieContent.tsx b/web/src/pages/ItemDetail/MovieContent.tsx
-index d8029127e..2a91fd437 100644
+index 51e035aae..b4da00372 100644
 --- a/web/src/pages/ItemDetail/MovieContent.tsx
 +++ b/web/src/pages/ItemDetail/MovieContent.tsx
-@@ -27,6 +27,7 @@ import DetailLayout, { DetailSection } from "./DetailLayout";
+@@ -24,6 +24,7 @@ import DetailLayout, { DetailSection } from "./DetailLayout";
  import { useOnViewTranslation } from "@/hooks/useOnViewTranslation";
  import MetadataBadges from "./components/MetadataBadges";
  import TrailersSection from "./components/TrailersSection";
@@ -985,7 +985,7 @@ index d8029127e..2a91fd437 100644
  import ExtrasSection from "./components/ExtrasSection";
  import QualityBadges from "./components/QualityBadges";
  import ScoreRow from "./components/ScoreRow";
-@@ -423,6 +424,9 @@ export default function MovieContent({
+@@ -448,6 +449,9 @@ export default function MovieContent({
  
        {item.videos && item.videos.length > 0 && <TrailersSection videos={item.videos} />}
  
@@ -996,10 +996,10 @@ index d8029127e..2a91fd437 100644
  
        <ItemCollectionsRow contentId={item.content_id} libraryId={libraryId} />
 diff --git a/web/src/pages/ItemDetail/SeriesContent.tsx b/web/src/pages/ItemDetail/SeriesContent.tsx
-index 839a06b1e..5ddc928de 100644
+index f69824227..a3d2341da 100644
 --- a/web/src/pages/ItemDetail/SeriesContent.tsx
 +++ b/web/src/pages/ItemDetail/SeriesContent.tsx
-@@ -32,6 +32,7 @@ import SeasonEpisodeGrid from "./components/SeasonEpisodeGrid";
+@@ -27,6 +27,7 @@ import SeasonEpisodeGrid from "./components/SeasonEpisodeGrid";
  import { useEpisodePlaybackList } from "./useEpisodePlaybackList";
  import MetadataBadges from "./components/MetadataBadges";
  import TrailersSection from "./components/TrailersSection";
@@ -1007,7 +1007,7 @@ index 839a06b1e..5ddc928de 100644
  import ExtrasSection from "./components/ExtrasSection";
  import ScoreRow from "./components/ScoreRow";
  import HeroCrewLine from "./components/HeroCrewLine";
-@@ -362,6 +363,9 @@ export default function SeriesContent({
+@@ -359,6 +360,9 @@ export default function SeriesContent({
  
        {item.videos && item.videos.length > 0 && <TrailersSection videos={item.videos} />}
  
@@ -1242,5 +1242,5 @@ index 000000000..756568748
 +  );
 +}
 -- 
-2.56.1
+2.55.0
 

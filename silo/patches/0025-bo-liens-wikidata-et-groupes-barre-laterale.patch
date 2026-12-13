@@ -1,0 +1,2075 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: haldir <haldir@localhost>
+Date: Sat, 12 Dec 2026 09:52:27 +0100
+Subject: [PATCH 25/25] =?UTF-8?q?sffs=20:=20bande=20originale=20(liens=20W?=
+ =?UTF-8?q?ikidata/MusicBrainz,=20barre=20de=20lecture)=20et=20groupes=20d?=
+ =?UTF-8?q?e=20collections=20dans=20la=20barre=20lat=C3=A9rale?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjz8yXVjVRENNs5wyRxr
+---
+ internal/apiv2/sffs_soundtrack.go        |  45 ++-
+ internal/soundtrack/links.go             | 434 +++++++++++++++++++++++
+ internal/soundtrack/links_test.go        | 139 ++++++++
+ internal/soundtrack/soundtrack.go        | 229 ++++++++++--
+ internal/soundtrack/soundtrack_test.go   | 152 ++++++++
+ web/src/App.tsx                          |  45 ++-
+ web/src/components/AppSidebar.tsx        |  47 ++-
+ web/src/pages/LibraryCollectionGroup.tsx |  46 +++
+ web/src/pages/LibraryRecommended.tsx     |   2 +-
+ web/src/soundtrack/SoundtrackBar.tsx     | 309 ++++++++++++++++
+ web/src/soundtrack/SoundtrackPlayer.tsx  | 274 ++------------
+ 11 files changed, 1421 insertions(+), 301 deletions(-)
+ create mode 100644 internal/soundtrack/links.go
+ create mode 100644 internal/soundtrack/links_test.go
+ create mode 100644 web/src/pages/LibraryCollectionGroup.tsx
+ create mode 100644 web/src/soundtrack/SoundtrackBar.tsx
+
+diff --git a/internal/apiv2/sffs_soundtrack.go b/internal/apiv2/sffs_soundtrack.go
+index be15731c2..08be7c014 100644
+--- a/internal/apiv2/sffs_soundtrack.go
++++ b/internal/apiv2/sffs_soundtrack.go
+@@ -90,6 +90,7 @@ var (
+ 	// serveur, posé au démarrage du routeur) ; nil sans TMDB.
+ 	SffsSoundtrackTMDB interface {
+ 		GetMediaDetail(ctx context.Context, mediaType string, id int) (*tmdb.MediaDetail, error)
++		SearchMedia(ctx context.Context, mediaType, query string, page int) (*tmdb.MediaPage, error)
+ 	}
+ )
+ 
+@@ -109,6 +110,46 @@ func sffsSoundtrackComposers(ctx context.Context, kind string, id int) []string
+ 	return d.Composers
+ }
+ 
++// sffsSoundtrackNamesakes : années des autres œuvres TMDB portant l'un des
++// titres (remakes), pour reconnaître la réédition de l'album d'une œuvre
++// ancienne ; ok faux en cas d'échec.
++func sffsSoundtrackNamesakes(kind string, id int, titles []string) func(context.Context) ([]int, bool) {
++	return func(ctx context.Context) ([]int, bool) {
++		if id <= 0 || SffsSoundtrackTMDB == nil {
++			return nil, false
++		}
++		mt := "movie"
++		if kind == "show" {
++			mt = "tv"
++		}
++		want := map[string]bool{}
++		for _, t := range titles {
++			if n := soundtrack.Fold(t); n != "" {
++				want[n] = true
++			}
++		}
++		var years []int
++		searched := map[string]bool{}
++		for _, t := range titles {
++			t = strings.TrimSpace(t)
++			if t == "" || searched[soundtrack.Fold(t)] {
++				continue
++			}
++			searched[soundtrack.Fold(t)] = true
++			page, err := SffsSoundtrackTMDB.SearchMedia(ctx, mt, t, 1)
++			if err != nil || page == nil {
++				return nil, false
++			}
++			for _, r := range page.Results {
++				if r.ID != id && r.Year > 0 && want[soundtrack.Fold(r.Title)] {
++					years = append(years, r.Year)
++				}
++			}
++		}
++		return years, true
++	}
++}
++
+ func registerSffsSoundtrack(reg *Registry) {
+ 	Register(reg, Operation{Operation: humaOp(http.MethodGet, Prefix+"/sffs/soundtrack", "getSffsSoundtrack", "catalog",
+ 		"Soundtrack album (Deezer) and Tunefind search link for a film, a series or a season."), Class: ClassAuthenticated},
+@@ -129,7 +170,9 @@ func registerSffsSoundtrack(reg *Registry) {
+ 				}
+ 			}
+ 			album, err := sffsSoundtrackFinder.Find(ctx, soundtrack.Query{Titles: []string{in.OriginalTitle, title}, Year: in.Year, Season: in.Season,
+-				Composers: sffsSoundtrackComposers(ctx, in.Kind, in.TMDBID)})
++				TMDBID: in.TMDBID, Show: in.Kind == "show",
++				Composers: sffsSoundtrackComposers(ctx, in.Kind, in.TMDBID),
++				Namesakes: sffsSoundtrackNamesakes(in.Kind, in.TMDBID, []string{in.OriginalTitle, title})})
+ 			if err != nil {
+ 				slog.WarnContext(ctx, "sffs: bande originale indisponible", "component", "api", "error", err)
+ 				return out, nil
+diff --git a/internal/soundtrack/links.go b/internal/soundtrack/links.go
+new file mode 100644
+index 000000000..bad04d4a8
+--- /dev/null
++++ b/internal/soundtrack/links.go
+@@ -0,0 +1,434 @@
++package soundtrack
++
++// Album lié : Wikidata relie un film (identifiant TMDB, P4947) à son album
++// de bande originale (P406) et celui-ci à son groupe de parutions
++// MusicBrainz (P436). L'album Deezer est retrouvé par le code-barres (UPC)
++// d'une parution, sinon chaque piste par son ISRC. C'est un lien saisi par
++// des contributeurs : il passe avant la recherche Deezer par le titre, qui
++// reste le repli. MusicBrainz n'accepte qu'une requête par seconde : les
++// réponses sont gardées sur disque (SFFS_SOUNDTRACK_LINKS_FILE), 30 jours
++// pour un album, 7 jours sans lien ; une erreur n'est pas gardée.
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"net/http"
++	"net/url"
++	"os"
++	"path/filepath"
++	"sort"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++)
++
++const (
++	linkTTL     = 30 * 24 * time.Hour
++	linkMissTTL = 7 * 24 * time.Hour
++	// userAgent : MusicBrainz et Wikidata exigent un client identifié.
++	userAgent = "silo-sffs-soundtrack/1.0 (https://github.com/Silo-Server/silo-server)"
++	// Codes-barres essayés sur Deezer, pistes lues par ISRC au plus.
++	maxBarcodes = 12
++	maxISRC     = 60
++)
++
++type linkEntry struct {
++	At    time.Time `json:"at"`
++	Album *Album    `json:"album,omitempty"`
++}
++
++type linkCache struct {
++	mu      sync.Mutex
++	loaded  bool
++	entries map[string]linkEntry
++	mbMu    sync.Mutex
++	mbLast  time.Time
++}
++
++// linked returns the album linked to the film, or nil when there is none
++// (the title search then runs).
++func (f *Finder) linked(ctx context.Context, q Query) (*Album, error) {
++	if q.TMDBID <= 0 || q.Show || q.Season > 0 || f.Wikidata == "" || f.MusicBrainz == "" {
++		return nil, nil
++	}
++	key := "movie:" + strconv.Itoa(q.TMDBID)
++	if e, ok := f.linkGet(key); ok {
++		return e.Album, nil
++	}
++	album, err := f.linkFind(ctx, q)
++	if err != nil {
++		return nil, err
++	}
++	f.linkPut(key, album)
++	return album, nil
++}
++
++func (f *Finder) linkGet(key string) (linkEntry, bool) {
++	c := &f.links
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	f.linkLoad()
++	e, ok := c.entries[key]
++	if !ok {
++		return e, false
++	}
++	ttl := linkTTL
++	if e.Album == nil {
++		ttl = linkMissTTL
++	}
++	return e, time.Since(e.At) < ttl
++}
++
++// linkLoad reads the disk cache once (c.mu held).
++func (f *Finder) linkLoad() {
++	c := &f.links
++	if c.loaded {
++		return
++	}
++	c.loaded = true
++	c.entries = map[string]linkEntry{}
++	if f.LinksFile == "" {
++		return
++	}
++	if b, err := os.ReadFile(f.LinksFile); err == nil {
++		_ = json.Unmarshal(b, &c.entries)
++	}
++}
++
++func (f *Finder) linkPut(key string, album *Album) {
++	c := &f.links
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	f.linkLoad()
++	c.entries[key] = linkEntry{At: time.Now(), Album: album}
++	if f.LinksFile == "" {
++		return
++	}
++	b, err := json.Marshal(c.entries)
++	if err != nil {
++		return
++	}
++	tmp := f.LinksFile + ".tmp"
++	if os.MkdirAll(filepath.Dir(f.LinksFile), 0o700) == nil && os.WriteFile(tmp, b, 0o600) == nil {
++		_ = os.Rename(tmp, f.LinksFile)
++	}
++}
++
++// mbReleaseGroup is a MusicBrainz release group.
++type mbReleaseGroup struct {
++	ID             string   `json:"id"`
++	Title          string   `json:"title"`
++	PrimaryType    string   `json:"primary-type"`
++	SecondaryTypes []string `json:"secondary-types"`
++	FirstRelease   string   `json:"first-release-date"`
++	ArtistCredit   []struct {
++		Name       string `json:"name"`
++		JoinPhrase string `json:"joinphrase"`
++	} `json:"artist-credit"`
++}
++
++type mbRelease struct {
++	ID      string `json:"id"`
++	Title   string `json:"title"`
++	Date    string `json:"date"`
++	Status  string `json:"status"`
++	Barcode string `json:"barcode"`
++	Media   []struct {
++		TrackCount int `json:"track-count"`
++		Tracks     []struct {
++			Title     string `json:"title"`
++			Recording struct {
++				ISRCs []string `json:"isrcs"`
++			} `json:"recording"`
++		} `json:"tracks"`
++	} `json:"media"`
++}
++
++func (f *Finder) linkFind(ctx context.Context, q Query) (*Album, error) {
++	ids, err := f.wikidataSoundtracks(ctx, q.TMDBID)
++	if err != nil || len(ids) == 0 {
++		return nil, err
++	}
++	// Parmi les albums liés (Wikidata donne aussi des singles et des albums
++	// « inspirés ») : un album, de préférence bande originale, au titre de
++	// l'œuvre et paru près d'elle.
++	var best *mbReleaseGroup
++	bestScore := 0
++	for i, id := range ids {
++		if i >= 4 {
++			break
++		}
++		var rg mbReleaseGroup
++		if err := f.mbGet(ctx, "/release-group/"+url.PathEscape(id)+"?inc=artist-credits&fmt=json", &rg); err != nil {
++			return nil, err
++		}
++		if rg.PrimaryType != "Album" {
++			continue
++		}
++		s := 1
++		for _, t := range rg.SecondaryTypes {
++			if t == "Soundtrack" {
++				s += 4
++			}
++		}
++		if namesWork(rg.Title, q.Titles) {
++			s += 4
++		}
++		if y, _ := strconv.Atoi(strings.SplitN(rg.FirstRelease, "-", 2)[0]); q.Year > 0 && y > 0 && y >= q.Year-1 && y <= q.Year+1 {
++			s += 2
++		}
++		if s > bestScore {
++			rg := rg
++			best, bestScore = &rg, s
++		}
++	}
++	if best == nil {
++		return nil, nil
++	}
++	var rels struct {
++		Releases []mbRelease `json:"releases"`
++	}
++	if err := f.mbGet(ctx, "/release?release-group="+url.QueryEscape(best.ID)+"&inc=media&fmt=json&limit=100", &rels); err != nil {
++		return nil, err
++	}
++	// Nombre de pistes de l'album d'origine : la plus ancienne parution
++	// officielle datée.
++	target, first := 0, ""
++	for _, r := range rels.Releases {
++		n := 0
++		for _, m := range r.Media {
++			n += m.TrackCount
++		}
++		if r.Status == "Official" && r.Date != "" && n > 0 && (first == "" || r.Date < first) {
++			target, first = n, r.Date
++		}
++	}
++	// Les parutions officielles les plus récentes d'abord : la réédition
++	// numérique est celle que Deezer a.
++	sort.SliceStable(rels.Releases, func(i, j int) bool {
++		a, b := rels.Releases[i], rels.Releases[j]
++		if (a.Status == "Official") != (b.Status == "Official") {
++			return a.Status == "Official"
++		}
++		return a.Date > b.Date
++	})
++	// L'album Deezer du code-barres doit porter le titre de l'œuvre (Deezer
++	// rattache parfois un code-barres à une compilation) ; entre plusieurs,
++	// le plus proche de l'album d'origine (pas l'intégrale en 33 pistes).
++	var pick *dzAlbum
++	tried := 0
++	seen := map[string]bool{}
++	for _, r := range rels.Releases {
++		bc := strings.TrimSpace(r.Barcode)
++		if bc == "" || seen[bc] {
++			continue
++		}
++		seen[bc] = true
++		if tried++; tried > maxBarcodes {
++			break
++		}
++		var a dzAlbum
++		if err := f.get(ctx, "/album/upc:"+url.PathEscape(bc), &a); err != nil {
++			return nil, err
++		}
++		if a.ID == 0 || !namesWork(a.Title, q.Titles) {
++			continue
++		}
++		if pick == nil || absInt(a.NbTracks-target) < absInt(pick.NbTracks-target) {
++			a := a
++			pick = &a
++		}
++	}
++	if pick != nil {
++		return f.albumOut(ctx, *pick, best.Title), nil
++	}
++	return f.linkByISRC(ctx, best, rels.Releases)
++}
++
++// namesWork : le titre contient l'un des titres de l'œuvre, en mots entiers.
++func namesWork(title string, titles []string) bool {
++	at := " " + fold(title) + " "
++	for _, t := range titles {
++		if n := fold(t); n != "" && strings.Contains(at, " "+n+" ") {
++			return true
++		}
++	}
++	return false
++}
++
++func absInt(n int) int {
++	if n < 0 {
++		return -n
++	}
++	return n
++}
++
++// linkByISRC builds the album from one release's tracks, each found on
++// Deezer by its ISRC (four at a time); nil when fewer than half are found.
++func (f *Finder) linkByISRC(ctx context.Context, rg *mbReleaseGroup, rels []mbRelease) (*Album, error) {
++	var rel *mbRelease
++	for i := range rels {
++		if rel == nil || rels[i].Status == "Official" && rel.Status != "Official" {
++			rel = &rels[i]
++		}
++	}
++	if rel == nil {
++		return nil, nil
++	}
++	var full mbRelease
++	if err := f.mbGet(ctx, "/release/"+url.PathEscape(rel.ID)+"?inc=recordings+isrcs&fmt=json", &full); err != nil {
++		return nil, err
++	}
++	var isrcs []string
++	for _, m := range full.Media {
++		for _, t := range m.Tracks {
++			if len(isrcs) >= maxISRC {
++				break
++			}
++			isrc := ""
++			if len(t.Recording.ISRCs) > 0 {
++				isrc = t.Recording.ISRCs[0]
++			}
++			isrcs = append(isrcs, isrc)
++		}
++	}
++	type found struct {
++		dzTrack
++		Album struct {
++			Cover string `json:"cover_medium"`
++		} `json:"album"`
++	}
++	res := make([]found, len(isrcs))
++	errs := make([]error, len(isrcs))
++	var wg sync.WaitGroup
++	sem := make(chan struct{}, 4)
++	for i, isrc := range isrcs {
++		if isrc == "" {
++			continue
++		}
++		wg.Add(1)
++		sem <- struct{}{}
++		go func(i int, isrc string) {
++			defer func() { <-sem; wg.Done() }()
++			errs[i] = f.get(ctx, "/track/isrc:"+url.PathEscape(isrc), &res[i])
++		}(i, isrc)
++	}
++	wg.Wait()
++	var artist strings.Builder
++	for _, c := range rg.ArtistCredit {
++		artist.WriteString(c.Name + c.JoinPhrase)
++	}
++	year, _ := strconv.Atoi(strings.SplitN(rg.FirstRelease, "-", 2)[0])
++	out := &Album{Title: rg.Title, Artist: artist.String(), Year: year, Link: "https://musicbrainz.org/release-group/" + rg.ID,
++		Source: "MusicBrainz", Matched: rg.Title, Tracks: []Track{}}
++	for i, tr := range res {
++		if errs[i] != nil {
++			return nil, errs[i]
++		}
++		if tr.ID == 0 {
++			continue
++		}
++		if out.Cover == "" {
++			out.Cover = tr.Album.Cover
++		}
++		out.Tracks = append(out.Tracks, Track{Title: tr.Title, Artist: tr.Artist.Name, Duration: tr.Duration, Preview: tr.Preview,
++			Link: tr.Link, DeezerID: tr.ID, Rank: tr.Rank})
++	}
++	if len(isrcs) == 0 || 2*len(out.Tracks) < len(isrcs) {
++		return nil, nil
++	}
++	return out, nil
++}
++
++// wikidataSoundtracks returns the MusicBrainz release groups of the film's
++// soundtracks according to Wikidata.
++func (f *Finder) wikidataSoundtracks(ctx context.Context, tmdbID int) ([]string, error) {
++	query := `SELECT ?mb WHERE { ?film wdt:P4947 "` + strconv.Itoa(tmdbID) + `" ; wdt:P406 ?st . ?st wdt:P436 ?mb }`
++	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.Wikidata+"?query="+url.QueryEscape(query), nil)
++	if err != nil {
++		return nil, err
++	}
++	req.Header.Set("Accept", "application/sparql-results+json")
++	req.Header.Set("User-Agent", userAgent)
++	resp, err := f.HTTP.Do(req)
++	if err != nil {
++		return nil, err
++	}
++	defer resp.Body.Close()
++	if resp.StatusCode != http.StatusOK {
++		return nil, fmt.Errorf("wikidata: status %d", resp.StatusCode)
++	}
++	var res struct {
++		Results struct {
++			Bindings []struct {
++				MB struct {
++					Value string `json:"value"`
++				} `json:"mb"`
++			} `json:"bindings"`
++		} `json:"results"`
++	}
++	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&res); err != nil {
++		return nil, err
++	}
++	var ids []string
++	seen := map[string]bool{}
++	for _, b := range res.Results.Bindings {
++		if id := strings.TrimSpace(b.MB.Value); id != "" && !seen[id] {
++			seen[id] = true
++			ids = append(ids, id)
++		}
++	}
++	return ids, nil
++}
++
++var errMBBusy = errors.New("musicbrainz: service occupé")
++
++// mbGet calls MusicBrainz at most once per MBInterval, retrying when it is busy.
++func (f *Finder) mbGet(ctx context.Context, path string, out any) error {
++	c := &f.links
++	c.mbMu.Lock()
++	defer c.mbMu.Unlock()
++	for attempt := 0; ; attempt++ {
++		if wait := time.Until(c.mbLast.Add(f.MBInterval)); wait > 0 {
++			select {
++			case <-time.After(wait):
++			case <-ctx.Done():
++				return ctx.Err()
++			}
++		}
++		c.mbLast = time.Now()
++		req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.MusicBrainz+path, nil)
++		if err != nil {
++			return err
++		}
++		req.Header.Set("Accept", "application/json")
++		req.Header.Set("User-Agent", userAgent)
++		resp, err := f.HTTP.Do(req)
++		if err != nil {
++			return err
++		}
++		body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
++		resp.Body.Close()
++		if err != nil {
++			return err
++		}
++		if resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusTooManyRequests {
++			if attempt < 3 {
++				c.mbLast = time.Now().Add(f.MBInterval)
++				continue
++			}
++			return errMBBusy
++		}
++		if resp.StatusCode == http.StatusNotFound {
++			return nil
++		}
++		if resp.StatusCode != http.StatusOK {
++			return fmt.Errorf("musicbrainz: status %d", resp.StatusCode)
++		}
++		return json.Unmarshal(body, out)
++	}
++}
+diff --git a/internal/soundtrack/links_test.go b/internal/soundtrack/links_test.go
+new file mode 100644
+index 000000000..61f82ea0a
+--- /dev/null
++++ b/internal/soundtrack/links_test.go
+@@ -0,0 +1,139 @@
++package soundtrack
++
++import (
++	"context"
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++)
++
++// fakeLinks serves Wikidata (/sparql), MusicBrainz (/ws/2) and Deezer for one
++// film whose soundtrack release group has two releases.
++func fakeLinks(t *testing.T, upc map[string]dzAlbum, isrc map[string]dzTrack, mbCalls *int32) *httptest.Server {
++	t.Helper()
++	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		enc := json.NewEncoder(w)
++		p := r.URL.Path
++		switch {
++		case p == "/sparql":
++			if !strings.Contains(r.URL.Query().Get("query"), `"8961"`) {
++				_ = enc.Encode(map[string]any{"results": map[string]any{"bindings": []any{}}})
++				return
++			}
++			_ = enc.Encode(map[string]any{"results": map[string]any{"bindings": []any{
++				map[string]any{"mb": map[string]string{"value": "single"}},
++				map[string]any{"mb": map[string]string{"value": "rg"}},
++			}}})
++		case strings.HasPrefix(p, "/ws/2/"):
++			atomic.AddInt32(mbCalls, 1)
++			switch {
++			case p == "/ws/2/release-group/single":
++				_ = enc.Encode(map[string]any{"id": "single", "title": "Shake Ya Tailfeather", "primary-type": "Single"})
++			case p == "/ws/2/release-group/rg":
++				_ = enc.Encode(map[string]any{"id": "rg", "title": "Bad Boys II: The Soundtrack", "primary-type": "Album",
++					"secondary-types": []string{"Soundtrack"}, "first-release-date": "2003-07-15",
++					"artist-credit": []map[string]string{{"name": "Various Artists"}}})
++			case p == "/ws/2/release":
++				_ = enc.Encode(map[string]any{"releases": []map[string]string{
++					{"id": "old", "date": "2003-07-15", "status": "Official", "barcode": "111"},
++					{"id": "new", "date": "2005-10-04", "status": "Official", "barcode": "222"},
++				}})
++			case strings.HasPrefix(p, "/ws/2/release/"):
++				_ = enc.Encode(map[string]any{"media": []map[string]any{{"tracks": []map[string]any{
++					{"title": "Intro", "recording": map[string]any{"isrcs": []string{"USBB40580348"}}},
++					{"title": "Shake Ya Tailfeather", "recording": map[string]any{"isrcs": []string{"USBB40300001"}}},
++				}}}})
++			default:
++				http.NotFound(w, r)
++			}
++		case strings.HasPrefix(p, "/album/upc:"):
++			if a, ok := upc[strings.TrimPrefix(p, "/album/upc:")]; ok {
++				_ = enc.Encode(a)
++				return
++			}
++			_, _ = w.Write([]byte(`{"error":{"type":"DataException","message":"no data","code":800}}`))
++		case strings.HasPrefix(p, "/track/isrc:"):
++			if tr, ok := isrc[strings.TrimPrefix(p, "/track/isrc:")]; ok {
++				_ = enc.Encode(tr)
++				return
++			}
++			_, _ = w.Write([]byte(`{"error":{"type":"DataException","message":"no data","code":800}}`))
++		default:
++			// La recherche par le titre ne trouve rien : seul le lien répond.
++			_ = enc.Encode(map[string]any{"data": []any{}})
++		}
++	}))
++}
++
++func linkFinder(srv *httptest.Server, file string) *Finder {
++	f := New()
++	f.Base, f.Wikidata, f.MusicBrainz, f.LinksFile, f.MBInterval = srv.URL, srv.URL+"/sparql", srv.URL+"/ws/2", file, 0
++	return f
++}
++
++func TestLinkedAlbumByBarcode(t *testing.T) {
++	// La parution la plus récente dont Deezer a le code-barres l'emporte ;
++	// le single lié n'est pas un album.
++	var mb int32
++	album := dzAlbum{ID: 363511, Title: "Bad Boys II", Artist: dzArtist{"Bad Boys 2"}, ReleaseDate: "2005-10-04"}
++	album.Tracks.Data = []dzTrack{{ID: 1, Title: "Intro"}}
++	srv := fakeLinks(t, map[string]dzAlbum{"222": album}, nil, &mb)
++	defer srv.Close()
++	file := filepath.Join(t.TempDir(), "links.json")
++	q := Query{Titles: []string{"Bad Boys II"}, Year: 2003, TMDBID: 8961}
++	a, err := linkFinder(srv, file).Find(context.Background(), q)
++	if err != nil || a == nil || a.Title != "Bad Boys II" || len(a.Tracks) != 1 {
++		t.Fatalf("album = %+v, err = %v", a, err)
++	}
++	// Gardé sur disque : un nouveau Finder ne rappelle pas MusicBrainz.
++	before := atomic.LoadInt32(&mb)
++	if a, _ := linkFinder(srv, file).Find(context.Background(), q); a == nil || a.Title != "Bad Boys II" {
++		t.Fatalf("cache disque: album = %+v", a)
++	}
++	if atomic.LoadInt32(&mb) != before {
++		t.Fatal("MusicBrainz rappelé malgré le cache disque")
++	}
++}
++
++func TestLinkedAlbumSkipsCompilationBarcode(t *testing.T) {
++	// Deezer rattache le code-barres récent à une compilation : écartée, la
++	// parution d'origine l'emporte.
++	var mb int32
++	comp := dzAlbum{ID: 1, Title: "Hip Hop 2000", Artist: dzArtist{"Various Artists"}, ReleaseDate: "2017-01-01"}
++	orig := dzAlbum{ID: 2, Title: "Bad Boys II: The Soundtrack", Artist: dzArtist{"Various Artists"}, ReleaseDate: "2003-07-15"}
++	srv := fakeLinks(t, map[string]dzAlbum{"222": comp, "111": orig}, nil, &mb)
++	defer srv.Close()
++	a, err := linkFinder(srv, "").Find(context.Background(), Query{Titles: []string{"Bad Boys II"}, Year: 2003, TMDBID: 8961})
++	if err != nil || a == nil || a.Title != orig.Title {
++		t.Fatalf("album = %+v, err = %v", a, err)
++	}
++}
++
++func TestLinkedAlbumByISRC(t *testing.T) {
++	// Aucun code-barres sur Deezer : les pistes, une par ISRC, dans l'ordre.
++	var mb int32
++	srv := fakeLinks(t, nil, map[string]dzTrack{
++		"USBB40580348": {ID: 11, Title: "Intro", Artist: dzArtist{"Bad Boys 2"}},
++		"USBB40300001": {ID: 12, Title: "Shake Ya Tailfeather", Artist: dzArtist{"Nelly"}},
++	}, &mb)
++	defer srv.Close()
++	a, err := linkFinder(srv, "").Find(context.Background(), Query{Titles: []string{"Bad Boys II"}, Year: 2003, TMDBID: 8961})
++	if err != nil || a == nil || a.Source != "MusicBrainz" || len(a.Tracks) != 2 || a.Tracks[1].DeezerID != 12 {
++		t.Fatalf("album = %+v, err = %v", a, err)
++	}
++}
++
++func TestNoLinkFallsBackToTitleSearch(t *testing.T) {
++	// Film sans lien Wikidata : MusicBrainz n'est pas appelé.
++	var mb int32
++	srv := fakeLinks(t, nil, nil, &mb)
++	defer srv.Close()
++	a, err := linkFinder(srv, "").Find(context.Background(), Query{Titles: []string{"After Earth"}, Year: 2013, TMDBID: 82700})
++	if err != nil || a != nil || atomic.LoadInt32(&mb) != 0 {
++		t.Fatalf("album = %+v, err = %v, appels MusicBrainz = %d", a, err, mb)
++	}
++}
+diff --git a/internal/soundtrack/soundtrack.go b/internal/soundtrack/soundtrack.go
+index 77cf6c8cc..b893a3d5b 100644
+--- a/internal/soundtrack/soundtrack.go
++++ b/internal/soundtrack/soundtrack.go
+@@ -12,8 +12,10 @@ import (
+ 	"context"
+ 	"encoding/json"
+ 	"fmt"
++	"io"
+ 	"net/http"
+ 	"net/url"
++	"os"
+ 	"regexp"
+ 	"sort"
+ 	"strconv"
+@@ -58,9 +60,17 @@ type Query struct {
+ 	Titles []string
+ 	Year   int
+ 	Season int
++	// TMDBID (film) : album lié par Wikidata et MusicBrainz, avant la
++	// recherche Deezer (links.go).
++	TMDBID int
++	Show   bool
+ 	// Composers (TMDB) : un album daté bien après l'œuvre n'est retenu que
+ 	// s'il est signé par l'un d'eux (réédition, pas un remake).
+ 	Composers []string
++	// Namesakes (TMDB, appelé au besoin) : années des autres œuvres du même
++	// titre ; ok faux si TMDB n'a pas répondu. Sans remake sorti entre
++	// l'œuvre et l'album, un album plus récent est une réédition.
++	Namesakes func(ctx context.Context) (years []int, ok bool)
+ }
+ 
+ type entry struct {
+@@ -76,17 +86,28 @@ type Finder struct {
+ 	mu    sync.Mutex
+ 	cache map[string]entry
+ 	sem   chan struct{}
++	// Album lié (links.go) : services interrogés et cache sur disque
++	// (SFFS_SOUNDTRACK_LINKS_FILE ; vide : en mémoire).
++	Wikidata    string
++	MusicBrainz string
++	LinksFile   string
++	MBInterval  time.Duration // MusicBrainz : une requête par seconde au plus
++	links       linkCache
+ }
+ 
+ // New returns a Finder with a 24 hour cache and at most two lookups at a
+ // time, on Deezer only.
+ func New() *Finder {
+ 	return &Finder{HTTP: &http.Client{Timeout: 15 * time.Second}, Base: "https://api.deezer.com", TTL: 24 * time.Hour,
+-		cache: map[string]entry{}, sem: make(chan struct{}, 2)}
++		cache: map[string]entry{}, sem: make(chan struct{}, 2),
++		Wikidata: "https://query.wikidata.org/sparql", MusicBrainz: "https://musicbrainz.org/ws/2", MBInterval: 1100 * time.Millisecond,
++		LinksFile: strings.TrimSpace(os.Getenv("SFFS_SOUNDTRACK_LINKS_FILE"))}
+ }
+ 
+ func (q Query) key() string {
+-	return strings.ToLower(strings.Join(q.Titles, "|")) + "#" + strconv.Itoa(q.Year) + "#" + strconv.Itoa(q.Season)
++	// Les compositeurs changent la réponse (discographie, rééditions).
++	return strings.ToLower(strings.Join(q.Titles, "|")) + "#" + strconv.Itoa(q.Year) + "#" + strconv.Itoa(q.Season) +
++		"#" + strings.ToLower(strings.Join(q.Composers, "|")) + "#" + strconv.Itoa(q.TMDBID)
+ }
+ 
+ // Find returns the soundtrack album of the work, or nil when none is good enough.
+@@ -116,7 +137,10 @@ func (f *Finder) Find(ctx context.Context, q Query) (*Album, error) {
+ 		return nil, ctx.Err()
+ 	}
+ 	defer func() { <-f.sem }()
+-	album, err := f.find(ctx, q)
++	album, err := f.linked(ctx, q)
++	if album == nil || err != nil {
++		album, err = f.find(ctx, q)
++	}
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -133,6 +157,7 @@ var (
+ 	reKeyword = regexp.MustCompile(`soundtrack|motion picture|original score|music from|bande originale|\bbof\b|\bost\b|original series|score`)
+ 	reBad     = regexp.MustCompile(`piano|cover|tribute|lullab|karaoke|orchestra plays|inspired|8 ?bit|ringtone|guitar|\bgame\b|remix|unofficial|songs from|\bhits\b`)
+ 	reSeason  = regexp.MustCompile(`\bseason (\d+)\b|\bsaison (\d+)\b`)
++	reAnniv   = regexp.MustCompile(`\b(\d+)(?:st|nd|rd|th|e|eme)? (?:anniversary|anniversaire)\b`)
+ 	stopWords = map[string]bool{}
+ )
+ 
+@@ -142,11 +167,23 @@ func init() {
+ 	}
+ }
+ 
+-// fold lowercases, strips accents and keeps letters and digits, single-spaced.
++// ligatures : lettres sans décomposition Unicode, écrites à l'anglaise par
++// Deezer (« Æon Flux » → « Aeon Flux »).
++var ligatures = strings.NewReplacer("æ", "ae", "œ", "oe", "ß", "ss", "ø", "o", "đ", "d", "ł", "l", "þ", "th")
++
++// roman : numéros de suite en chiffres romains, écrits en chiffres par
++// Deezer (« Bad Boys II » → « Bad Boys 2 »).
++var roman = map[string]string{"ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10"}
++
++// Fold is fold for callers outside the package (TMDB titles).
++func Fold(s string) string { return fold(s) }
++
++// fold lowercases, strips accents and keeps letters and digits, single-spaced;
++// Roman numerals II to X become digits.
+ func fold(s string) string {
+ 	var b strings.Builder
+ 	space := false
+-	for _, r := range norm.NFD.String(strings.ToLower(s)) {
++	for _, r := range norm.NFD.String(ligatures.Replace(strings.ToLower(s))) {
+ 		switch {
+ 		case unicode.Is(unicode.Mn, r):
+ 		case unicode.IsLetter(r) || unicode.IsDigit(r):
+@@ -159,7 +196,13 @@ func fold(s string) string {
+ 			space = true
+ 		}
+ 	}
+-	return b.String()
++	words := strings.Fields(b.String())
++	for i, w := range words {
++		if d, ok := roman[w]; ok {
++			words[i] = d
++		}
++	}
++	return strings.Join(words, " ")
+ }
+ 
+ type dzArtist struct {
+@@ -174,6 +217,7 @@ type dzAlbum struct {
+ 	RecordType  string   `json:"record_type"`
+ 	Artist      dzArtist `json:"artist"`
+ 	ReleaseDate string   `json:"release_date"`
++	NbTracks    int      `json:"nb_tracks"`
+ 	GenreID     int      `json:"genre_id"`
+ 	Genres      struct {
+ 		Data []struct {
+@@ -206,15 +250,43 @@ func (f *Finder) getFrom(ctx context.Context, base, path string, out any) error
+ 		return err
+ 	}
+ 	req.Header.Set("User-Agent", "silo-soundtrack")
+-	resp, err := f.HTTP.Do(req)
+-	if err != nil {
+-		return err
+-	}
+-	defer resp.Body.Close()
+-	if resp.StatusCode != http.StatusOK {
+-		return fmt.Errorf("%s: status %d", base, resp.StatusCode)
++	// Deezer répond 200 avec {"error": …} quand il refuse (quota de 50
++	// requêtes par 5 s) : une erreur, pas une réponse vide mise en cache.
++	for attempt := 0; ; attempt++ {
++		resp, err := f.HTTP.Do(req)
++		if err != nil {
++			return err
++		}
++		body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
++		resp.Body.Close()
++		if err != nil {
++			return err
++		}
++		if resp.StatusCode != http.StatusOK {
++			return fmt.Errorf("%s: status %d", base, resp.StatusCode)
++		}
++		var dzErr struct {
++			Error *struct {
++				Message string `json:"message"`
++				Code    int    `json:"code"`
++			} `json:"error"`
++		}
++		if json.Unmarshal(body, &dzErr) == nil && dzErr.Error != nil {
++			if dzErr.Error.Code == 800 { // « no data » : rien à lire
++				return nil
++			}
++			if dzErr.Error.Code == 4 && attempt < 3 {
++				select {
++				case <-time.After(2 * time.Second):
++					continue
++				case <-ctx.Done():
++					return ctx.Err()
++				}
++			}
++			return fmt.Errorf("%s: %s (code %d)", base, dzErr.Error.Message, dzErr.Error.Code)
++		}
++		return json.Unmarshal(body, out)
+ 	}
+-	return json.NewDecoder(resp.Body).Decode(out)
+ }
+ 
+ type candidate struct {
+@@ -251,7 +323,8 @@ func score(a dzAlbum, title string, season int) (float64, bool) {
+ 	}
+ 	// Les expressions de bande originale (« motion picture ») ne comptent
+ 	// pas comme mots en trop.
+-	rest := reKeyword.ReplaceAllString(" "+strings.Replace(" "+at+" ", " "+nt+" ", " ", 1)+" ", " ")
++	// Ni la mention d'anniversaire (« 30th Anniversary Edition »).
++	rest := reKeyword.ReplaceAllString(" "+strings.Replace(" "+reAnniv.ReplaceAllString(at, " ")+" ", " "+nt+" ", " ", 1)+" ", " ")
+ 	for _, w := range strings.Fields(rest) {
+ 		if !reKeyword.MatchString(w) && !stopWords[w] && !reSeason.MatchString(w) {
+ 			s -= 3 // words that are neither the title nor soundtrack wording
+@@ -296,7 +369,46 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 			}
+ 		}
+ 	}
++	// Discographie des compositeurs : la recherche d'albums de Deezer en
++	// manque (« Balle Perdue 3 (Soundtrack from the Netflix film) » de
++	// Guillaume Roussel n'y sort sous aucun mot).
++	for i, c := range q.Composers {
++		if i >= 3 {
++			break
++		}
++		for _, a := range f.composerAlbums(ctx, c) {
++			if seen[a.ID] {
++				continue
++			}
++			for _, t := range q.Titles {
++				if s, ok := score(a, t, q.Season); ok {
++					seen[a.ID] = true
++					cands = append(cands, candidate{score: s, album: a, matched: t})
++					break
++				}
++			}
++		}
++	}
+ 	sort.SliceStable(cands, func(i, j int) bool { return cands[i].score > cands[j].score })
++	// Pas de remake du même titre sorti entre l'œuvre et l'album (TMDB,
++	// interrogé une fois et seulement si besoin).
++	var namesakes []int
++	asked, known := false, false
++	noRemake := func(year int) bool {
++		if !asked && q.Namesakes != nil {
++			asked = true
++			namesakes, known = q.Namesakes(ctx)
++		}
++		if !known {
++			return false
++		}
++		for _, y := range namesakes {
++			if y > q.Year+1 && y <= year+1 {
++				return false
++			}
++		}
++		return true
++	}
+ 	var best, reissue *candidate
+ 	var bestAlbum, reissueAlbum dzAlbum
+ 	for i := range cands {
+@@ -311,11 +423,17 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 		year, _ := strconv.Atoi(strings.SplitN(full.ReleaseDate, "-", 2)[0])
+ 		// Réédition : Deezer date souvent l'album d'un film ancien de sa
+ 		// sortie numérique (« Home Alone » de John Williams : 2015). Un album
+-		// au titre exact, avec un mot de bande originale, classé Films/Jeux
+-		// et plus récent que l'œuvre, signé par son compositeur (pas un
+-		// remake), sert de repli si rien d'autre ne passe.
+-		if q.Year > 0 && year > q.Year+1 && c.score >= strongScore && filmGenre(full) &&
+-			byComposer(full, q.Composers) && (reissue == nil || c.score > reissue.score) {
++		// au titre exact, avec un mot de bande originale ou nommé comme
++		// l'œuvre (« A Bug's Life » de Randy Newman), plus récent que
++		// l'œuvre, sert de repli si rien d'autre ne passe quand il est signé
++		// par son compositeur, ou classé Films/Jeux et édité pour son
++		// anniversaire ou sorti sans remake du même titre entre-temps
++		// (« Bad Boys 2 The Original Motion Picture Soundtrack », 2012).
++		strong := c.score >= strongScore || fold(full.Title) == fold(c.matched)
++		composer := byComposer(full, q.Composers)
++		if q.Year > 0 && year > q.Year+1 && strong && (reissue == nil || c.score > reissue.score) &&
++			(composer || filmGenre(full) && (anniversaryOf(full, q.Year, year) ||
++				reKeyword.MatchString(fold(full.Title)) && noRemake(year))) {
+ 			reissue, reissueAlbum = c, full
+ 		}
+ 		if q.Year > 0 && year > 0 {
+@@ -328,10 +446,12 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 				c.score -= min(20, 2*float64(d))
+ 			}
+ 		}
+-		// Genre Deezer « Films/Jeux » : une bande originale. Un album sans
+-		// mot de bande originale dans son titre doit l'avoir (homonymes).
++		// Genre Deezer « Films/Jeux » ou album signé du compositeur de
++		// l'œuvre (« After Earth » de James Newton Howard, rangé en
++		// Classique) : une bande originale. Un album sans mot de bande
++		// originale dans son titre doit l'être (homonymes).
+ 		switch {
+-		case filmGenre(full):
++		case filmGenre(full) || composer:
+ 			c.score += 6
+ 		case !reKeyword.MatchString(fold(full.Title)):
+ 			c.score -= 10
+@@ -346,20 +466,56 @@ func (f *Finder) find(ctx context.Context, q Query) (*Album, error) {
+ 	if best == nil {
+ 		return nil, nil
+ 	}
+-	year, _ := strconv.Atoi(strings.SplitN(bestAlbum.ReleaseDate, "-", 2)[0])
+-	out := &Album{Title: bestAlbum.Title, Artist: bestAlbum.Artist.Name, Year: year, Cover: bestAlbum.Cover,
+-		Link: bestAlbum.Link, Source: "Deezer", Matched: best.matched, Tracks: []Track{}}
++	return f.albumOut(ctx, bestAlbum, best.matched), nil
++}
++
++// albumOut builds the answer from a Deezer album and its full track list.
++func (f *Finder) albumOut(ctx context.Context, a dzAlbum, matched string) *Album {
++	year, _ := strconv.Atoi(strings.SplitN(a.ReleaseDate, "-", 2)[0])
++	out := &Album{Title: a.Title, Artist: a.Artist.Name, Year: year, Cover: a.Cover,
++		Link: a.Link, Source: "Deezer", Matched: matched, Tracks: []Track{}}
+ 	// La fiche de l'album ne donne que les 25 premières pistes : liste complète.
+ 	var all struct {
+ 		Data []dzTrack `json:"data"`
+ 	}
+-	if err := f.get(ctx, "/album/"+strconv.FormatInt(bestAlbum.ID, 10)+"/tracks?limit=500", &all); err == nil && len(all.Data) > len(bestAlbum.Tracks.Data) {
+-		bestAlbum.Tracks.Data = all.Data
++	if err := f.get(ctx, "/album/"+strconv.FormatInt(a.ID, 10)+"/tracks?limit=500", &all); err == nil && len(all.Data) > len(a.Tracks.Data) {
++		a.Tracks.Data = all.Data
+ 	}
+-	for _, t := range bestAlbum.Tracks.Data {
++	for _, t := range a.Tracks.Data {
+ 		out.Tracks = append(out.Tracks, Track{Title: t.Title, Artist: t.Artist.Name, Duration: t.Duration, Preview: t.Preview, Link: t.Link, DeezerID: t.ID, Rank: t.Rank})
+ 	}
+-	return out, nil
++	return out
++}
++
++// composerAlbums : albums Deezer de l'artiste nommé exactement comme le
++// compositeur ; rien en cas d'erreur (simple complément de la recherche).
++func (f *Finder) composerAlbums(ctx context.Context, composer string) []dzAlbum {
++	name := fold(composer)
++	if name == "" {
++		return nil
++	}
++	var artists struct {
++		Data []struct {
++			ID   int64  `json:"id"`
++			Name string `json:"name"`
++		} `json:"data"`
++	}
++	if err := f.get(ctx, "/search/artist?limit=5&q="+url.QueryEscape(composer), &artists); err != nil {
++		return nil
++	}
++	for _, a := range artists.Data {
++		if fold(a.Name) != name {
++			continue
++		}
++		var albums struct {
++			Data []dzAlbum `json:"data"`
++		}
++		if err := f.get(ctx, "/artist/"+strconv.FormatInt(a.ID, 10)+"/albums?limit=200", &albums); err != nil {
++			return nil
++		}
++		return albums.Data
++	}
++	return nil
+ }
+ 
+ // byComposer : l'artiste de l'album est l'un des compositeurs de l'œuvre.
+@@ -373,6 +529,19 @@ func byComposer(a dzAlbum, composers []string) bool {
+ 	return false
+ }
+ 
++// anniversaryOf : l'album est l'édition « Ne anniversaire » de l'œuvre,
++// datée de son année plus N (« The Lion King … 30th Anniversary Edition »,
++// 2024, pour le film de 1994 ; « Various Artists », pas le compositeur).
++func anniversaryOf(a dzAlbum, workYear, year int) bool {
++	m := reAnniv.FindStringSubmatch(fold(a.Title))
++	if m == nil {
++		return false
++	}
++	n, _ := strconv.Atoi(m[1])
++	d := workYear + n - year
++	return n > 0 && d >= -1 && d <= 1
++}
++
+ // filmGenre: Deezer files the album under Films/Games (173) or a film score genre.
+ func filmGenre(a dzAlbum) bool {
+ 	if a.GenreID == 173 {
+diff --git a/internal/soundtrack/soundtrack_test.go b/internal/soundtrack/soundtrack_test.go
+index 3b9533d43..f8df8bdac 100644
+--- a/internal/soundtrack/soundtrack_test.go
++++ b/internal/soundtrack/soundtrack_test.go
+@@ -15,6 +15,16 @@ func fakeDeezer(t *testing.T, albums map[string]dzAlbum, search []dzAlbum) *http
+ 		switch {
+ 		case r.URL.Path == "/search/album":
+ 			_ = json.NewEncoder(w).Encode(map[string]any{"data": search})
++		case r.URL.Path == "/search/artist":
++			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"id": 4590040, "name": "Guillaume Roussel"}}})
++		case r.URL.Path == "/artist/4590040/albums":
++			var own []dzAlbum
++			for _, a := range albums {
++				if a.Artist.Name == "Guillaume Roussel" {
++					own = append(own, a)
++				}
++			}
++			_ = json.NewEncoder(w).Encode(map[string]any{"data": own})
+ 		case strings.HasPrefix(r.URL.Path, "/album/"):
+ 			_ = json.NewEncoder(w).Encode(albums[strings.TrimPrefix(r.URL.Path, "/album/")])
+ 		default:
+@@ -147,3 +157,145 @@ func TestFindReissuedSoundtrackOfAnOldFilm(t *testing.T) {
+ 		t.Fatalf("album antérieur retenu: %+v", a)
+ 	}
+ }
++
++func TestFindAnniversaryEditionOfAnOldFilm(t *testing.T) {
++	// Le film de 1994 n'a sur Deezer que l'album du remake (2019) et
++	// l'édition du 30e anniversaire (2024), signés « Various Artists ».
++	remake := dzAlbum{ID: 8, Title: "The Lion King (Original Motion Picture Soundtrack)", RecordType: "album", Artist: dzArtist{"Various Artists"}, ReleaseDate: "2019-07-11", GenreID: 173}
++	anniv := dzAlbum{ID: 9, Title: "The Lion King (Original Motion Picture Soundtrack/30th Anniversary Edition)", RecordType: "album", Artist: dzArtist{"Various Artists"}, ReleaseDate: "2024-10-09", GenreID: 173}
++	srv := fakeDeezer(t, map[string]dzAlbum{"8": remake, "9": anniv}, []dzAlbum{remake, anniv})
++	defer srv.Close()
++	f := New()
++	f.Base = srv.URL
++	a, err := f.Find(context.Background(), Query{Titles: []string{"Le Roi Lion", "The Lion King"}, Year: 1994, Composers: []string{"Hans Zimmer"}})
++	if err != nil || a == nil || a.Year != 2024 {
++		t.Fatalf("album = %+v, err = %v", a, err)
++	}
++	// Le remake de 2019 garde son album.
++	f2 := New()
++	f2.Base = srv.URL
++	if a, _ := f2.Find(context.Background(), Query{Titles: []string{"The Lion King"}, Year: 2019}); a == nil || a.Year != 2019 {
++		t.Fatalf("remake: album = %+v", a)
++	}
++	// Un anniversaire qui ne tombe pas sur l'œuvre (30 ans après 2019 = 2049) : rien.
++	f3 := New()
++	f3.Base = srv.URL
++	if a, _ := f3.Find(context.Background(), Query{Titles: []string{"The Lion King"}, Year: 2010}); a != nil {
++		t.Fatalf("anniversaire d'une autre œuvre retenu: %+v", a)
++	}
++}
++
++func TestFindReissueNamedLikeTheFilm(t *testing.T) {
++	// L'album de 1998 porte le seul titre du film, daté de 2006 ; un
++	// homonyme d'un autre artiste ne passe pas.
++	score := dzAlbum{ID: 10, Title: "A Bug's Life", RecordType: "album", Artist: dzArtist{"Randy Newman"}, ReleaseDate: "2006-05-30", GenreID: 173}
++	other := dzAlbum{ID: 11, Title: "A BUG'S LIFE", RecordType: "album", Artist: dzArtist{"Sudan Archives"}, ReleaseDate: "2025-01-01", GenreID: 132}
++	srv := fakeDeezer(t, map[string]dzAlbum{"10": score, "11": other}, []dzAlbum{other, score})
++	defer srv.Close()
++	f := New()
++	f.Base = srv.URL
++	a, err := f.Find(context.Background(), Query{Titles: []string{"1001 pattes", "A Bug's Life"}, Year: 1998, Composers: []string{"Randy Newman"}})
++	if err != nil || a == nil || a.Artist != "Randy Newman" {
++		t.Fatalf("album = %+v, err = %v", a, err)
++	}
++	// Sans le compositeur : rien.
++	f2 := New()
++	f2.Base = srv.URL
++	if a, _ := f2.Find(context.Background(), Query{Titles: []string{"A Bug's Life"}, Year: 1998}); a != nil {
++		t.Fatalf("album sans compositeur retenu: %+v", a)
++	}
++}
++
++func TestFoldLigatures(t *testing.T) {
++	for in, want := range map[string]string{"Æon Flux": "aeon flux", "Cœur de pirate": "coeur de pirate", "Øresund": "oresund"} {
++		if got := fold(in); got != want {
++			t.Errorf("fold(%q) = %q, want %q", in, got, want)
++		}
++	}
++}
++
++func TestFindComposerAlbumOutsideFilmGenre(t *testing.T) {
++	// Album au seul titre du film, de l'année du film, rangé en Classique
++	// par Deezer mais signé du compositeur ; un groupe homonyme ne passe pas.
++	score := dzAlbum{ID: 12, Title: "After Earth", RecordType: "album", Artist: dzArtist{"James Newton Howard"}, ReleaseDate: "2013-05-24", GenreID: 98}
++	band := dzAlbum{ID: 13, Title: "After Earth", RecordType: "album", Artist: dzArtist{"ONCE"}, ReleaseDate: "2013-01-01", GenreID: 152}
++	srv := fakeDeezer(t, map[string]dzAlbum{"12": score, "13": band}, []dzAlbum{band, score})
++	defer srv.Close()
++	f := New()
++	f.Base = srv.URL
++	a, err := f.Find(context.Background(), Query{Titles: []string{"After Earth"}, Year: 2013, Composers: []string{"James Newton Howard"}})
++	if err != nil || a == nil || a.Artist != "James Newton Howard" {
++		t.Fatalf("album = %+v, err = %v", a, err)
++	}
++	f2 := New()
++	f2.Base = srv.URL
++	if a, _ := f2.Find(context.Background(), Query{Titles: []string{"After Earth"}, Year: 2013}); a != nil {
++		t.Fatalf("homonyme retenu sans compositeur: %+v", a)
++	}
++}
++
++func TestFindReissueWithoutRemake(t *testing.T) {
++	// « Bad Boys II » (2003) : l'album, en chiffres arabes, est daté de 2012
++	// et signé du nom de l'album, pas du compositeur.
++	album := dzAlbum{ID: 14, Title: "Bad Boys 2 The Original Motion Picture Soundtrack", RecordType: "album", Artist: dzArtist{"Bad Boys 2 The Original Motion Picture Soundtrack"}, ReleaseDate: "2012-10-15", GenreID: 173}
++	srv := fakeDeezer(t, map[string]dzAlbum{"14": album}, []dzAlbum{album})
++	defer srv.Close()
++	find := func(namesakes []int, ok bool) *Album {
++		f := New()
++		f.Base = srv.URL
++		a, err := f.Find(context.Background(), Query{Titles: []string{"Bad Boys II"}, Year: 2003, Composers: []string{"Trevor Rabin"},
++			Namesakes: func(context.Context) ([]int, bool) { return namesakes, ok }})
++		if err != nil {
++			t.Fatal(err)
++		}
++		return a
++	}
++	if a := find(nil, true); a == nil || a.Year != 2012 {
++		t.Fatalf("sans remake: album = %+v", a)
++	}
++	// Un remake du même titre sorti entre-temps : l'album peut être le sien.
++	if a := find([]int{2010}, true); a != nil {
++		t.Fatalf("remake: album retenu %+v", a)
++	}
++	// Un homonyme plus ancien ne gêne pas.
++	if a := find([]int{1983}, true); a == nil {
++		t.Fatal("homonyme ancien: album refusé")
++	}
++	// TMDB muet : prudence.
++	if a := find(nil, false); a != nil {
++		t.Fatalf("TMDB muet: album retenu %+v", a)
++	}
++}
++
++func TestFoldRomanNumerals(t *testing.T) {
++	if fold("Bad Boys II") != fold("Bad Boys 2") || fold("Rocky IV") != "rocky 4" {
++		t.Fatalf("%q %q", fold("Bad Boys II"), fold("Rocky IV"))
++	}
++}
++
++func TestDeezerQuotaIsAnError(t *testing.T) {
++	// Refus de Deezer en 200 : une erreur (pas de « rien trouvé » en cache).
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		_, _ = w.Write([]byte(`{"error":{"type":"OAuthException","message":"refused","code":300}}`))
++	}))
++	defer srv.Close()
++	f := New()
++	f.Base = srv.URL
++	if _, err := f.Find(context.Background(), Query{Titles: []string{"After Earth"}, Year: 2013}); err == nil {
++		t.Fatal("refus Deezer pris pour une réponse vide")
++	}
++}
++
++func TestFindInComposerDiscography(t *testing.T) {
++	// Absent de la recherche d'albums Deezer, présent dans la discographie
++	// du compositeur TMDB.
++	album := dzAlbum{ID: 15, Title: "Balle Perdue 3 (Soundtrack from the Netflix film)", RecordType: "album", Artist: dzArtist{"Guillaume Roussel"}, ReleaseDate: "2025-05-07", GenreID: 173}
++	srv := fakeDeezer(t, map[string]dzAlbum{"15": album}, nil)
++	defer srv.Close()
++	f := New()
++	f.Base = srv.URL
++	a, err := f.Find(context.Background(), Query{Titles: []string{"Balle perdue 3"}, Year: 2025, Composers: []string{"Guillaume Roussel"}})
++	if err != nil || a == nil || a.Title != album.Title {
++		t.Fatalf("album = %+v, err = %v", a, err)
++	}
++}
+diff --git a/web/src/App.tsx b/web/src/App.tsx
+index e91763160..60ef74ae0 100644
+--- a/web/src/App.tsx
++++ b/web/src/App.tsx
+@@ -102,6 +102,9 @@ const SetupWizard = lazyWithExtraMessages(() => import("@/pages/SetupWizard"));
+ const Profiles = lazyWithExtraMessages(() => import("@/pages/Profiles"));
+ const Catalog = lazyWithExtraMessages(importCatalog);
+ const LibraryPage = lazyWithExtraMessages(importLibraryPage);
++const LibraryCollectionGroup = lazyWithExtraMessages(
++  () => import("@/pages/LibraryCollectionGroup"),
++);
+ const ItemDetail = lazyWithExtraMessages(importItemDetail);
+ const EbookReader = lazyWithExtraMessages(() => import("@/pages/EbookReader"));
+ const PersonDetail = lazyWithExtraMessages(importPersonDetail);
+@@ -778,6 +781,10 @@ function AppRoutes() {
+                           />
+                           <Route path="/catalog" element={<Catalog />} />
+                           <Route path="/library/:libraryId" element={<LibraryPage />} />
++                          <Route
++                            path="/library/:libraryId/groups/:groupId"
++                            element={<LibraryCollectionGroup />}
++                          />
+                           <Route path="/search" element={<LegacySearchRedirect />} />
+                           <Route path="/browse" element={<LegacyBrowseRedirect />} />
+                           <Route path="/item/:id" element={<ItemDetail />} />
+@@ -1059,25 +1066,25 @@ function AppShell() {
+                     <AudiobookPlaybackProvider>
+                       {/* sffs : lecteur persistant des bandes originales */}
+                       <SoundtrackPlayerProvider>
+-                      <RealtimeEventsProvider>
+-                        <PlaybackCapabilityPrewarmer />
+-                        <RouteChunkPrewarmer />
+-                        <BandwidthProbePrewarmer />
+-                        <ArtworkCapabilityReader />
+-                        <WebPushSubscriptionSync />
+-                        <RealtimeEventChannels />
+-                        <ScrollRestorationManager />
+-                        <NavigationDirectionManager />
+-                        <RouteAnnouncer />
+-                        <QueryCacheManager />
+-                        <AppChrome />
+-                        <Suspense fallback={<RouteLoading />}>
+-                          <Outlet />
+-                        </Suspense>
+-                        <WatchPlaybackHost />
+-                        <WatchPlaybackBar />
+-                        <Toaster />
+-                      </RealtimeEventsProvider>
++                        <RealtimeEventsProvider>
++                          <PlaybackCapabilityPrewarmer />
++                          <RouteChunkPrewarmer />
++                          <BandwidthProbePrewarmer />
++                          <ArtworkCapabilityReader />
++                          <WebPushSubscriptionSync />
++                          <RealtimeEventChannels />
++                          <ScrollRestorationManager />
++                          <NavigationDirectionManager />
++                          <RouteAnnouncer />
++                          <QueryCacheManager />
++                          <AppChrome />
++                          <Suspense fallback={<RouteLoading />}>
++                            <Outlet />
++                          </Suspense>
++                          <WatchPlaybackHost />
++                          <WatchPlaybackBar />
++                          <Toaster />
++                        </RealtimeEventsProvider>
+                       </SoundtrackPlayerProvider>
+                     </AudiobookPlaybackProvider>
+                   </WatchPlaybackProvider>
+diff --git a/web/src/components/AppSidebar.tsx b/web/src/components/AppSidebar.tsx
+index 71ba98186..c4f009d33 100644
+--- a/web/src/components/AppSidebar.tsx
++++ b/web/src/components/AppSidebar.tsx
+@@ -1,6 +1,7 @@
+ import { useState, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
+ import type { ReactNode } from "react";
+ import { Link, useLocation, useParams } from "react-router";
++import { useQueries } from "@tanstack/react-query";
+ import ViewTransitionLink from "@/components/ViewTransitionLink";
+ import {
+   getProfileMenuSide,
+@@ -39,6 +40,7 @@ import { useMyMediaRequests, useRequestFeatureStatus } from "@/hooks/queries/use
+ import { canReportIssues } from "@/api/v2/issues";
+ import { useIssueStatus } from "@/hooks/queries/issues";
+ import { useSidebarPins, useToggleSidebarPin } from "@/hooks/queries/sidebarPins";
++import { libraryCollectionsQueryOptions } from "@/hooks/queries/libraryCollections";
+ import { menuItemPinRef, usePinLabel } from "@/hooks/queries/pinLabels";
+ import { useViewTransitionNavigate } from "@/hooks/useViewTransition";
+ import { SEARCH_SHORTCUT_LABEL } from "@/lib/keyboardShortcut";
+@@ -84,6 +86,7 @@ import {
+   Puzzle,
+   Send,
+   Bell,
++  Layers,
+ } from "lucide-react";
+ import { useUICustomization } from "@/hooks/useUICustomization";
+ import { menuItemKey } from "@/lib/uiCustomization";
+@@ -272,6 +275,25 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
+   const adminIntent = useIntentPrefetch(showAdminNav ? "/admin" : null, preloadAdmin, "intent");
+   const { data: libraries } = useUserLibraries();
+   const { pins } = useSidebarPins();
++  // sffs : les groupes de collections de chaque bibliothèque, listés sous
++  // elle comme des sous-dossiers (pages /library/:id/groups/:groupId).
++  const libraryGroupQueries = useQueries({
++    queries: (libraries ?? []).map((lib) => libraryCollectionsQueryOptions(lib.id)),
++  });
++  const groupsByLibrary = useMemo(() => {
++    const out = new Map<number, { id: string; name: string }[]>();
++    (libraries ?? []).forEach((lib, i) => {
++      const groups = libraryGroupQueries[i]?.data?.groups ?? [];
++      out.set(
++        lib.id,
++        groups
++          .filter((g) => g.kind === "regular" && g.collections.length > 0)
++          .sort((a, b) => a.sort_order - b.sort_order)
++          .map((g) => ({ id: g.id, name: g.name })),
++      );
++    });
++    return out;
++  }, [libraries, libraryGroupQueries]);
+   const { togglePin, canToggle } = useToggleSidebarPin();
+   const { primaryMenu } = useUICustomization();
+   const { data: pluginSettings } = usePluginSettingsList();
+@@ -730,7 +752,8 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
+                         ? `${baseHref}${location.search}`
+                         : baseHref;
+                     const libraryPins = pins[String(lib.id)] ?? [];
+-                    const hasPins = libraryPins.length > 0;
++                    const libraryGroups = groupsByLibrary.get(lib.id) ?? [];
++                    const hasPins = libraryPins.length > 0 || libraryGroups.length > 0;
+                     const isExpanded = hasPins && !expandedLibraries.has(lib.id);
+ 
+                     return (
+@@ -863,6 +886,28 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
+                                 </div>
+                               );
+                             })}
++                            {libraryGroups.map((group) => {
++                              const groupHref = `/library/${lib.id}/groups/${group.id}`;
++                              const groupActive = location.pathname === groupHref;
++                              return (
++                                <ViewTransitionLink
++                                  key={`group-${group.id}`}
++                                  to={groupHref}
++                                  onClick={onNavigate}
++                                  aria-current={groupActive ? "page" : undefined}
++                                  className={`flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2.5 text-[0.78125rem] font-medium transition-colors duration-150 ${
++                                    groupActive
++                                      ? "text-sidebar-accent-foreground bg-sidebar-accent/90"
++                                      : "text-muted-foreground hover:text-sidebar-foreground hover:bg-sidebar-accent/70"
++                                  }`}
++                                >
++                                  <Layers className="h-3.5 w-3.5 shrink-0 opacity-60" />
++                                  <span dir="auto" className="bidi-text truncate">
++                                    {group.name}
++                                  </span>
++                                </ViewTransitionLink>
++                              );
++                            })}
+                           </div>
+                         )}
+                       </li>
+diff --git a/web/src/pages/LibraryCollectionGroup.tsx b/web/src/pages/LibraryCollectionGroup.tsx
+new file mode 100644
+index 000000000..11ab702ad
+--- /dev/null
++++ b/web/src/pages/LibraryCollectionGroup.tsx
+@@ -0,0 +1,46 @@
++import { Navigate, useParams } from "react-router";
++import { useLibraryCollections } from "@/hooks/queries/libraryCollections";
++import { Skeleton } from "@/components/ui/skeleton";
++import { PinnedCollectionCarousel } from "./LibraryRecommended";
++
++// sffs : un groupe de collections d'une bibliothèque, ouvert depuis la barre
++// latérale (« Concerts » sous Films), affiché comme une page de sections :
++// une rangée d'affiches par collection, dans l'ordre du groupe.
++export default function LibraryCollectionGroup() {
++  const params = useParams();
++  const libraryId = Number(params.libraryId);
++  const { data, isLoading } = useLibraryCollections(libraryId);
++  const group = data?.groups.find((g) => g.id === params.groupId);
++
++  if (isLoading) {
++    return (
++      <div className="page-shell space-y-6 py-6 sm:py-8">
++        <Skeleton className="h-10 w-64" />
++        {Array.from({ length: 3 }, (_, i) => (
++          <Skeleton key={i} className="h-64 w-full rounded-lg" />
++        ))}
++      </div>
++    );
++  }
++  if (!group) {
++    return <Navigate to={`/library/${libraryId}?tab=collections`} replace />;
++  }
++
++  return (
++    <div className="space-y-10 py-6 sm:space-y-12 sm:py-8">
++      <div className="page-shell">
++        <h1 className="page-title text-[clamp(2rem,4vw,3rem)]" dir="auto">
++          {group.name}
++        </h1>
++      </div>
++      {group.collections.map((c) => (
++        <PinnedCollectionCarousel
++          key={c.id}
++          libraryId={libraryId}
++          collectionId={c.id}
++          name={c.title}
++        />
++      ))}
++    </div>
++  );
++}
+diff --git a/web/src/pages/LibraryRecommended.tsx b/web/src/pages/LibraryRecommended.tsx
+index 3cb8a0896..37997ca40 100644
+--- a/web/src/pages/LibraryRecommended.tsx
++++ b/web/src/pages/LibraryRecommended.tsx
+@@ -471,7 +471,7 @@ function PinnedCollections({ libraryId }: { libraryId: number }) {
+   );
+ }
+ 
+-function PinnedCollectionCarousel({
++export function PinnedCollectionCarousel({
+   libraryId,
+   collectionId,
+   name,
+diff --git a/web/src/soundtrack/SoundtrackBar.tsx b/web/src/soundtrack/SoundtrackBar.tsx
+new file mode 100644
+index 000000000..7654afd8a
+--- /dev/null
++++ b/web/src/soundtrack/SoundtrackBar.tsx
+@@ -0,0 +1,309 @@
++import { useEffect, useRef, useState } from "react";
++import {
++  ExternalLink,
++  Flame,
++  ListMusic,
++  Pause,
++  Play,
++  SkipBack,
++  SkipForward,
++  X,
++} from "lucide-react";
++import { useRootHeightProperty } from "@/hooks/useRootHeightProperty";
++import { CircleButton } from "@/player/components/CircleButton";
++import { SeekBar } from "@/player/components/SeekBar";
++import { VolumeControl } from "@/player/components/VolumeControl";
++import { formatTime } from "@/player/utils/formatTime";
++import {
++  playable,
++  SOUNDTRACK_BAR_HEIGHT_PROPERTY,
++  useSoundtrackPlayer,
++  VOLUME_KEY,
++  type SoundtrackQueueAlbum,
++} from "./SoundtrackPlayer";
++
++// sffs : barre du lecteur des bandes originales (SoundtrackPlayer.tsx), chargée à la
++// première lecture.
++
++export default function SoundtrackBar({ audio }: { audio: HTMLAudioElement }) {
++  const { album, index, playing, preview, play, togglePlay, next, previous, close } =
++    useSoundtrackPlayer();
++  const [listOpen, setListOpen] = useState(false);
++  // Échap ferme la liste des pistes.
++  useEffect(() => {
++    if (!listOpen) return;
++    const onKey = (e: KeyboardEvent) => {
++      if (e.key === "Escape") setListOpen(false);
++    };
++    document.addEventListener("keydown", onKey);
++    return () => document.removeEventListener("keydown", onKey);
++  }, [listOpen]);
++  const barRef = useRootHeightProperty(SOUNDTRACK_BAR_HEIGHT_PROPERTY, {
++    includeBottomInset: true,
++  });
++  const [time, setTime] = useState({
++    current: 0,
++    duration: 0,
++    buffered: null as TimeRanges | null,
++  });
++  const [volume, setVolume] = useState(audio.volume);
++  const [muted, setMuted] = useState(audio.muted);
++
++  useEffect(() => {
++    const sync = () =>
++      setTime({
++        current: audio.currentTime,
++        duration: Number.isFinite(audio.duration) ? audio.duration : 0,
++        buffered: audio.buffered,
++      });
++    const events = ["timeupdate", "durationchange", "progress", "loadedmetadata", "emptied"];
++    events.forEach((e) => audio.addEventListener(e, sync));
++    sync();
++    return () => events.forEach((e) => audio.removeEventListener(e, sync));
++  }, [audio]);
++
++  if (!album) return null;
++  const t = album.tracks[index];
++  if (!t) return null;
++  const duration = time.duration || t.duration;
++  const seek = (s: number) => {
++    audio.currentTime = Math.max(0, Math.min(s, duration));
++  };
++  const hasPrev = album.tracks.some((x, k) => k < index && playable(album, x));
++  const hasNext = album.tracks.some((x, k) => k > index && playable(album, x));
++
++  // Même placement que la barre des livres audio : de la fin de la barre
++  // latérale au bord de l'écran, au-dessus d'une autre barre de lecture.
++  return (
++    <div
++      ref={barRef}
++      className="bg-background follows-sidebar-collapse fixed end-0 z-40 border-t px-3 pt-2 pb-2 shadow-lg sm:px-6"
++      style={{
++        insetInlineStart: "var(--app-sidebar-offset, 0px)",
++        bottom: "max(var(--watch-bar-height, 0px), var(--audiobook-bar-height, 0px))",
++      }}
++    >
++      {listOpen && (
++        <TrackList
++          album={album}
++          index={index}
++          playing={playing}
++          onPick={(i) => (i === index ? togglePlay() : play(album, i))}
++          onClose={() => setListOpen(false)}
++        />
++      )}
++      <SeekBar
++        currentTime={time.current}
++        duration={duration}
++        buffered={time.buffered}
++        onSeek={seek}
++        onSkip={{ back: () => seek(time.current - 10), forward: () => seek(time.current + 10) }}
++      />
++      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-5">
++        <div className="flex min-w-16 flex-1 basis-0 items-center gap-3 sm:min-w-40">
++          {album.cover && (
++            <img src={album.cover} alt="" className="h-11 w-11 shrink-0 rounded object-cover" />
++          )}
++          <div className="flex min-w-0 flex-col gap-0.5">
++            <div className="truncate text-[0.9375rem] leading-tight font-semibold" title={t.title}>
++              {t.title}
++            </div>
++            <div
++              className="text-muted-foreground truncate text-[0.75rem] leading-tight"
++              title={album.title}
++            >
++              {t.artist || album.artist} · {album.title}
++            </div>
++            <div className="text-muted-foreground flex items-center gap-2 text-[0.6875rem] leading-tight">
++              <span dir="ltr" className="font-mono tabular-nums">
++                {formatTime(time.current)}
++                <span className="mx-1 opacity-50">/</span>
++                {formatTime(duration)}
++              </span>
++              {preview && <span className="rounded border px-1 uppercase">extrait</span>}
++            </div>
++          </div>
++        </div>
++
++        <div dir="ltr" className="flex flex-none items-center justify-center gap-2 sm:gap-3">
++          <CircleButton
++            size="sm"
++            variant="secondary"
++            ariaLabel="Piste précédente"
++            title="Piste précédente"
++            onClick={previous}
++            disabled={!hasPrev && time.current <= 3}
++          >
++            <SkipBack className="h-4 w-4" strokeWidth={0} fill="currentColor" />
++          </CircleButton>
++          <CircleButton
++            size="md"
++            variant="primary"
++            ariaLabel={playing ? "Pause" : "Lecture"}
++            title={playing ? "Pause" : "Lecture"}
++            onClick={togglePlay}
++            data-paused={!playing}
++          >
++            {playing ? (
++              <Pause className="h-5 w-5" strokeWidth={0} fill="currentColor" />
++            ) : (
++              <Play className="ms-[2px] h-5 w-5" strokeWidth={0} fill="currentColor" />
++            )}
++          </CircleButton>
++          <CircleButton
++            size="sm"
++            variant="secondary"
++            ariaLabel="Piste suivante"
++            title="Piste suivante"
++            onClick={next}
++            disabled={!hasNext}
++          >
++            <SkipForward className="h-4 w-4" strokeWidth={0} fill="currentColor" />
++          </CircleButton>
++        </div>
++
++        <div className="flex min-w-0 flex-1 basis-0 items-center justify-end gap-2">
++          <button
++            type="button"
++            onClick={() => setListOpen(!listOpen)}
++            className={`hover:bg-muted rounded-full p-1.5 ${listOpen ? "text-foreground bg-muted" : "text-muted-foreground hover:text-foreground"}`}
++            title="Liste des pistes"
++            aria-label="Liste des pistes"
++            aria-expanded={listOpen}
++          >
++            <ListMusic className="h-4 w-4" />
++          </button>
++          <span className="hidden sm:contents">
++            <VolumeControl
++              tone="surface"
++              volume={volume}
++              muted={muted}
++              onVolumeChange={(v) => {
++                audio.volume = v;
++                setVolume(v);
++                localStorage.setItem(VOLUME_KEY, String(v));
++              }}
++              onMutedChange={(m) => {
++                audio.muted = m;
++                setMuted(m);
++              }}
++            />
++          </span>
++          {album.link && (
++            <a
++              href={album.link}
++              target="_blank"
++              rel="noopener noreferrer"
++              className="text-muted-foreground hover:text-foreground hidden p-1.5 sm:inline-flex"
++              title="Ouvrir l'album sur Deezer"
++              aria-label="Ouvrir l'album sur Deezer"
++            >
++              <ExternalLink className="h-4 w-4" />
++            </a>
++          )}
++          <button
++            type="button"
++            onClick={close}
++            className="text-muted-foreground hover:text-foreground hover:bg-muted rounded-full p-1.5"
++            title="Fermer le lecteur"
++            aria-label="Fermer le lecteur"
++          >
++            <X className="h-4 w-4" />
++          </button>
++        </div>
++      </div>
++    </div>
++  );
++}
++
++// Liste des pistes de l'album en cours, ouverte au-dessus de la barre.
++function TrackList({
++  album,
++  index,
++  playing,
++  onPick,
++  onClose,
++}: {
++  album: SoundtrackQueueAlbum;
++  index: number;
++  playing: boolean;
++  onPick: (i: number) => void;
++  onClose: () => void;
++}) {
++  const current = useRef<HTMLLIElement | null>(null);
++  useEffect(() => {
++    current.current?.scrollIntoView({ block: "nearest" });
++  }, []);
++  const ranks = album.tracks.map((t) => t.rank ?? 0).filter((r) => r > 0);
++  const top = new Set(
++    [...ranks]
++      .sort((a, b) => b - a)
++      .slice(0, album.tracks.length > 5 ? 3 : album.tracks.length > 2 ? 2 : 0),
++  );
++  return (
++    <div className="bg-background absolute end-2 bottom-full mb-2 flex max-h-[60vh] w-[min(26rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-xl border shadow-2xl sm:end-6">
++      <div className="flex items-center gap-3 border-b p-3">
++        {album.cover && (
++          <img src={album.cover} alt="" className="h-12 w-12 shrink-0 rounded object-cover" />
++        )}
++        <div className="min-w-0 flex-1">
++          <div className="truncate text-sm font-semibold" title={album.title}>
++            {album.title}
++          </div>
++          <div className="text-muted-foreground truncate text-xs">
++            {album.artist} · {album.tracks.length} pistes
++          </div>
++        </div>
++        <button
++          type="button"
++          onClick={onClose}
++          className="text-muted-foreground hover:text-foreground hover:bg-muted rounded-full p-1.5"
++          title="Fermer la liste"
++          aria-label="Fermer la liste"
++        >
++          <X className="h-4 w-4" />
++        </button>
++      </div>
++      <ol className="overflow-y-auto py-1">
++        {album.tracks.map((t, i) => {
++          const isCurrent = i === index;
++          const canPlay = playable(album, t);
++          return (
++            <li key={`${i}-${t.title}`} ref={isCurrent ? current : undefined}>
++              <button
++                type="button"
++                disabled={!canPlay}
++                onClick={() => onPick(i)}
++                className={`hover:bg-muted flex w-full items-center gap-3 px-3 py-1.5 text-start text-sm disabled:opacity-40 ${isCurrent ? "bg-muted/60 text-primary" : ""}`}
++              >
++                <span className="text-muted-foreground flex w-6 shrink-0 justify-end tabular-nums">
++                  {isCurrent && playing ? <Pause className="h-3.5 w-3.5" /> : i + 1}
++                </span>
++                <span className="min-w-0 flex-1 truncate">
++                  {t.title}
++                  {t.artist && t.artist !== album.artist && (
++                    <span className="text-muted-foreground"> · {t.artist}</span>
++                  )}
++                </span>
++                {t.rank !== undefined && t.rank > 0 && top.has(t.rank) && (
++                  <span
++                    title="Parmi les plus écoutés de l'album sur Deezer"
++                    className="inline-flex shrink-0"
++                  >
++                    <Flame
++                      className="h-3.5 w-3.5 text-orange-400"
++                      aria-label="Parmi les plus écoutés de l'album sur Deezer"
++                    />
++                  </span>
++                )}
++                <span className="text-muted-foreground shrink-0 tabular-nums">
++                  {formatTime(t.duration)}
++                </span>
++              </button>
++            </li>
++          );
++        })}
++      </ol>
++    </div>
++  );
++}
+diff --git a/web/src/soundtrack/SoundtrackPlayer.tsx b/web/src/soundtrack/SoundtrackPlayer.tsx
+index 6382d8e70..160c15ea2 100644
+--- a/web/src/soundtrack/SoundtrackPlayer.tsx
++++ b/web/src/soundtrack/SoundtrackPlayer.tsx
+@@ -1,12 +1,21 @@
+-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+-import { ExternalLink, Flame, ListMusic, Pause, Play, SkipBack, SkipForward, X } from "lucide-react";
++import {
++  createContext,
++  lazy,
++  Suspense,
++  useCallback,
++  useContext,
++  useEffect,
++  useMemo,
++  useRef,
++  useState,
++  type ReactNode,
++} from "react";
+ import { getAccessToken } from "@/api/client";
+-import { useRootHeightProperty } from "@/hooks/useRootHeightProperty";
+ import { THEME_MUSIC_INTERRUPT_EVENT } from "@/lib/themeMusic";
+-import { CircleButton } from "@/player/components/CircleButton";
+-import { SeekBar } from "@/player/components/SeekBar";
+-import { VolumeControl } from "@/player/components/VolumeControl";
+-import { formatTime } from "@/player/utils/formatTime";
++
++// La barre (SeekBar, volume) se charge à la première lecture : ses textes ne sont pas
++// dans le paquet de démarrage.
++const SoundtrackBar = lazy(() => import("./SoundtrackBar"));
+ 
+ // sffs : lecteur des bandes originales (pistes Deezer lues en entier par le
+ // serveur, sinon extraits de 30 s). Une seule balise <audio> pour toute
+@@ -53,7 +62,7 @@ const SoundtrackPlayerContext = createContext<SoundtrackPlayerState | null>(null
+ 
+ export const SOUNDTRACK_BAR_HEIGHT_PROPERTY = "--soundtrack-bar-height";
+ 
+-const VOLUME_KEY = "sffs.soundtrack.volume";
++export const VOLUME_KEY = "sffs.soundtrack.volume";
+ 
+ function fullURL(album: SoundtrackQueueAlbum, t: SoundtrackQueueTrack): string | null {
+   if (!album.fullPlayback || !t.deezerId) return null;
+@@ -63,7 +72,7 @@ function fullURL(album: SoundtrackQueueAlbum, t: SoundtrackQueueTrack): string |
+   return `/api/v2/sffs/soundtrack/stream/${t.deezerId}?${q}`;
+ }
+ 
+-function playable(album: SoundtrackQueueAlbum, t: SoundtrackQueueTrack): boolean {
++export function playable(album: SoundtrackQueueAlbum, t: SoundtrackQueueTrack): boolean {
+   return !!(fullURL(album, t) || t.preview);
+ }
+ 
+@@ -96,7 +105,8 @@ export function SoundtrackPlayerProvider({ children }: { children: ReactNode })
+       const a = new Audio();
+       a.preload = "auto";
+       const v = Number(localStorage.getItem(VOLUME_KEY));
+-      if (Number.isFinite(v) && v >= 0 && v <= 1 && localStorage.getItem(VOLUME_KEY) !== null) a.volume = v;
++      if (Number.isFinite(v) && v >= 0 && v <= 1 && localStorage.getItem(VOLUME_KEY) !== null)
++        a.volume = v;
+       audioRef.current = a;
+     }
+     return audioRef.current;
+@@ -233,245 +243,11 @@ export function SoundtrackPlayerProvider({ children }: { children: ReactNode })
+   return (
+     <SoundtrackPlayerContext.Provider value={value}>
+       {children}
+-      {album && <SoundtrackBar audio={audio()} />}
+-    </SoundtrackPlayerContext.Provider>
+-  );
+-}
+-
+-function SoundtrackBar({ audio }: { audio: HTMLAudioElement }) {
+-  const { album, index, playing, preview, play, togglePlay, next, previous, close } = useSoundtrackPlayer();
+-  const [listOpen, setListOpen] = useState(false);
+-  // Échap ferme la liste des pistes.
+-  useEffect(() => {
+-    if (!listOpen) return;
+-    const onKey = (e: KeyboardEvent) => {
+-      if (e.key === "Escape") setListOpen(false);
+-    };
+-    document.addEventListener("keydown", onKey);
+-    return () => document.removeEventListener("keydown", onKey);
+-  }, [listOpen]);
+-  const barRef = useRootHeightProperty(SOUNDTRACK_BAR_HEIGHT_PROPERTY, { includeBottomInset: true });
+-  const [time, setTime] = useState({ current: 0, duration: 0, buffered: null as TimeRanges | null });
+-  const [volume, setVolume] = useState(audio.volume);
+-  const [muted, setMuted] = useState(audio.muted);
+-
+-  useEffect(() => {
+-    const sync = () =>
+-      setTime({
+-        current: audio.currentTime,
+-        duration: Number.isFinite(audio.duration) ? audio.duration : 0,
+-        buffered: audio.buffered,
+-      });
+-    const events = ["timeupdate", "durationchange", "progress", "loadedmetadata", "emptied"];
+-    events.forEach((e) => audio.addEventListener(e, sync));
+-    sync();
+-    return () => events.forEach((e) => audio.removeEventListener(e, sync));
+-  }, [audio]);
+-
+-  if (!album) return null;
+-  const t = album.tracks[index];
+-  if (!t) return null;
+-  const duration = time.duration || t.duration;
+-  const seek = (s: number) => {
+-    audio.currentTime = Math.max(0, Math.min(s, duration));
+-  };
+-  const hasPrev = album.tracks.some((x, k) => k < index && playable(album, x));
+-  const hasNext = album.tracks.some((x, k) => k > index && playable(album, x));
+-
+-  // Même placement que la barre des livres audio : de la fin de la barre
+-  // latérale au bord de l'écran, au-dessus d'une autre barre de lecture.
+-  return (
+-    <div
+-      ref={barRef}
+-      className="bg-background follows-sidebar-collapse fixed end-0 z-40 border-t px-3 pt-2 pb-2 shadow-lg sm:px-6"
+-      style={{
+-        insetInlineStart: "var(--app-sidebar-offset, 0px)",
+-        bottom: "max(var(--watch-bar-height, 0px), var(--audiobook-bar-height, 0px))",
+-      }}
+-    >
+-      {listOpen && (
+-        <TrackList
+-          album={album}
+-          index={index}
+-          playing={playing}
+-          onPick={(i) => (i === index ? togglePlay() : play(album, i))}
+-          onClose={() => setListOpen(false)}
+-        />
++      {album && (
++        <Suspense fallback={null}>
++          <SoundtrackBar audio={audio()} />
++        </Suspense>
+       )}
+-      <SeekBar
+-        currentTime={time.current}
+-        duration={duration}
+-        buffered={time.buffered}
+-        onSeek={seek}
+-        onSkip={{ back: () => seek(time.current - 10), forward: () => seek(time.current + 10) }}
+-      />
+-      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-5">
+-        <div className="flex min-w-16 flex-1 basis-0 items-center gap-3 sm:min-w-40">
+-          {album.cover && <img src={album.cover} alt="" className="h-11 w-11 shrink-0 rounded object-cover" />}
+-          <div className="flex min-w-0 flex-col gap-0.5">
+-            <div className="truncate text-[0.9375rem] leading-tight font-semibold" title={t.title}>
+-              {t.title}
+-            </div>
+-            <div className="text-muted-foreground truncate text-[0.75rem] leading-tight" title={album.title}>
+-              {t.artist || album.artist} · {album.title}
+-            </div>
+-            <div className="text-muted-foreground flex items-center gap-2 text-[0.6875rem] leading-tight">
+-              <span dir="ltr" className="font-mono tabular-nums">
+-                {formatTime(time.current)}
+-                <span className="mx-1 opacity-50">/</span>
+-                {formatTime(duration)}
+-              </span>
+-              {preview && <span className="rounded border px-1 uppercase">extrait</span>}
+-            </div>
+-          </div>
+-        </div>
+-
+-        <div dir="ltr" className="flex flex-none items-center justify-center gap-2 sm:gap-3">
+-          <CircleButton size="sm" variant="secondary" ariaLabel="Piste précédente" title="Piste précédente" onClick={previous} disabled={!hasPrev && time.current <= 3}>
+-            <SkipBack className="h-4 w-4" strokeWidth={0} fill="currentColor" />
+-          </CircleButton>
+-          <CircleButton size="md" variant="primary" ariaLabel={playing ? "Pause" : "Lecture"} title={playing ? "Pause" : "Lecture"} onClick={togglePlay} data-paused={!playing}>
+-            {playing ? (
+-              <Pause className="h-5 w-5" strokeWidth={0} fill="currentColor" />
+-            ) : (
+-              <Play className="ms-[2px] h-5 w-5" strokeWidth={0} fill="currentColor" />
+-            )}
+-          </CircleButton>
+-          <CircleButton size="sm" variant="secondary" ariaLabel="Piste suivante" title="Piste suivante" onClick={next} disabled={!hasNext}>
+-            <SkipForward className="h-4 w-4" strokeWidth={0} fill="currentColor" />
+-          </CircleButton>
+-        </div>
+-
+-        <div className="flex min-w-0 flex-1 basis-0 items-center justify-end gap-2">
+-          <button
+-            type="button"
+-            onClick={() => setListOpen(!listOpen)}
+-            className={`hover:bg-muted rounded-full p-1.5 ${listOpen ? "text-foreground bg-muted" : "text-muted-foreground hover:text-foreground"}`}
+-            title="Liste des pistes"
+-            aria-label="Liste des pistes"
+-            aria-expanded={listOpen}
+-          >
+-            <ListMusic className="h-4 w-4" />
+-          </button>
+-          <span className="hidden sm:contents">
+-            <VolumeControl
+-              tone="surface"
+-              volume={volume}
+-              muted={muted}
+-              onVolumeChange={(v) => {
+-                audio.volume = v;
+-                setVolume(v);
+-                localStorage.setItem(VOLUME_KEY, String(v));
+-              }}
+-              onMutedChange={(m) => {
+-                audio.muted = m;
+-                setMuted(m);
+-              }}
+-            />
+-          </span>
+-          {album.link && (
+-            <a
+-              href={album.link}
+-              target="_blank"
+-              rel="noopener noreferrer"
+-              className="text-muted-foreground hover:text-foreground hidden p-1.5 sm:inline-flex"
+-              title="Ouvrir l'album sur Deezer"
+-              aria-label="Ouvrir l'album sur Deezer"
+-            >
+-              <ExternalLink className="h-4 w-4" />
+-            </a>
+-          )}
+-          <button
+-            type="button"
+-            onClick={close}
+-            className="text-muted-foreground hover:text-foreground hover:bg-muted rounded-full p-1.5"
+-            title="Fermer le lecteur"
+-            aria-label="Fermer le lecteur"
+-          >
+-            <X className="h-4 w-4" />
+-          </button>
+-        </div>
+-      </div>
+-    </div>
+-  );
+-}
+-
+-// Liste des pistes de l'album en cours, ouverte au-dessus de la barre.
+-function TrackList({
+-  album,
+-  index,
+-  playing,
+-  onPick,
+-  onClose,
+-}: {
+-  album: SoundtrackQueueAlbum;
+-  index: number;
+-  playing: boolean;
+-  onPick: (i: number) => void;
+-  onClose: () => void;
+-}) {
+-  const current = useRef<HTMLLIElement | null>(null);
+-  useEffect(() => {
+-    current.current?.scrollIntoView({ block: "nearest" });
+-  }, []);
+-  const ranks = album.tracks.map((t) => t.rank ?? 0).filter((r) => r > 0);
+-  const top = new Set(
+-    [...ranks].sort((a, b) => b - a).slice(0, album.tracks.length > 5 ? 3 : album.tracks.length > 2 ? 2 : 0),
+-  );
+-  return (
+-    <div className="bg-background absolute end-2 bottom-full mb-2 flex max-h-[60vh] w-[min(26rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-xl border shadow-2xl sm:end-6">
+-      <div className="flex items-center gap-3 border-b p-3">
+-        {album.cover && <img src={album.cover} alt="" className="h-12 w-12 shrink-0 rounded object-cover" />}
+-        <div className="min-w-0 flex-1">
+-          <div className="truncate text-sm font-semibold" title={album.title}>
+-            {album.title}
+-          </div>
+-          <div className="text-muted-foreground truncate text-xs">
+-            {album.artist} · {album.tracks.length} pistes
+-          </div>
+-        </div>
+-        <button
+-          type="button"
+-          onClick={onClose}
+-          className="text-muted-foreground hover:text-foreground hover:bg-muted rounded-full p-1.5"
+-          title="Fermer la liste"
+-          aria-label="Fermer la liste"
+-        >
+-          <X className="h-4 w-4" />
+-        </button>
+-      </div>
+-      <ol className="overflow-y-auto py-1">
+-        {album.tracks.map((t, i) => {
+-          const isCurrent = i === index;
+-          const canPlay = playable(album, t);
+-          return (
+-            <li key={`${i}-${t.title}`} ref={isCurrent ? current : undefined}>
+-              <button
+-                type="button"
+-                disabled={!canPlay}
+-                onClick={() => onPick(i)}
+-                className={`hover:bg-muted flex w-full items-center gap-3 px-3 py-1.5 text-start text-sm disabled:opacity-40 ${isCurrent ? "bg-muted/60 text-primary" : ""}`}
+-              >
+-                <span className="text-muted-foreground flex w-6 shrink-0 justify-end tabular-nums">
+-                  {isCurrent && playing ? <Pause className="h-3.5 w-3.5" /> : i + 1}
+-                </span>
+-                <span className="min-w-0 flex-1 truncate">
+-                  {t.title}
+-                  {t.artist && t.artist !== album.artist && (
+-                    <span className="text-muted-foreground"> · {t.artist}</span>
+-                  )}
+-                </span>
+-                {t.rank !== undefined && t.rank > 0 && top.has(t.rank) && (
+-                  <span title="Parmi les plus écoutés de l'album sur Deezer" className="inline-flex shrink-0">
+-                    <Flame className="h-3.5 w-3.5 text-orange-400" aria-label="Parmi les plus écoutés de l'album sur Deezer" />
+-                  </span>
+-                )}
+-                <span className="text-muted-foreground shrink-0 tabular-nums">{formatTime(t.duration)}</span>
+-              </button>
+-            </li>
+-          );
+-        })}
+-      </ol>
+-    </div>
++    </SoundtrackPlayerContext.Provider>
+   );
+ }
+-- 
+2.55.0
+

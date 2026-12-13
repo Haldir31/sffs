@@ -1,8 +1,8 @@
-From cd8dceb27f06aac393b88dac415c85d1ccbb8309 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: haldir <haldir@localhost>
 Date: Tue, 8 Dec 2026 07:29:03 +0000
-Subject: [PATCH] =?UTF-8?q?sffs=20:=20popularit=C3=A9=20Deezer=20des=20pis?=
- =?UTF-8?q?tes=20de=20la=20bande=20originale?=
+Subject: [PATCH 15/25] =?UTF-8?q?sffs=20:=20popularit=C3=A9=20Deezer=20des?=
+ =?UTF-8?q?=20pistes=20de=20la=20bande=20originale?=
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -22,10 +22,10 @@ Claude-Session: https://claude.ai/code/session_01QiNjz9zDhNHjpQCWeQZajw
  4 files changed, 50 insertions(+), 2 deletions(-)
 
 diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
-index 32b77ccf1..d6af91be0 100644
+index 7338ee829..996afdd09 100644
 --- a/contracts/api/v2/openapi.json
 +++ b/contracts/api/v2/openapi.json
-@@ -61708,6 +61708,11 @@
+@@ -62618,6 +62618,11 @@
            "preview": {
              "type": "string"
            },
@@ -159,5 +159,5 @@ index 5f545648f..c68f934c8 100644
                  </li>
                ))}
 -- 
-2.56.1
+2.55.0
 
