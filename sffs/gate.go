@@ -270,6 +270,8 @@ func startUnlockSocket(path string) {
 	mux.HandleFunc("POST /api/request", u.requestTitle) // plugin de demandes de Silo (requests.go)
 	mux.HandleFunc("GET /api/request/status", u.requestStatus)
 	mux.HandleFunc("POST /api/request/bulk", u.requestBulk)
+	mux.HandleFunc("POST /api/music/add", musicAdd) // musique Deezer (music.go)
+	mux.HandleFunc("GET /api/music", musicStatus)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.Serve(ln); err != nil {

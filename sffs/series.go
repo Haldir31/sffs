@@ -81,8 +81,70 @@ type tvInfo struct {
 	Name    string      `json:"name"`
 	Year    int         `json:"year"`
 	Seasons map[int]int `json:"seasons"` // saison -> nombre d'épisodes
-	Fetched int64       `json:"fetched"`
-	Missing bool        `json:"missing"`
+	// SeasonYears : saison -> année de sa diffusion (premier épisode), pour les releases
+	// numérotées par année (seasonFor).
+	SeasonYears map[int]int `json:"season_years"`
+	Fetched     int64       `json:"fetched"`
+	Missing     bool        `json:"missing"`
+}
+
+// seasonFor : saison TMDB d'un épisode. Certaines équipes numérotent les saisons par l'année
+// de diffusion (« Zone.interdite.S2026E03 » pour l'épisode 3 de la saison 34, diffusée en
+// 2026) : une saison de 1900 ou plus inconnue de TMDB devient la seule saison TMDB diffusée
+// cette année-là, si elle a cet épisode. Sinon l'épisode est écarté (false) plutôt que
+// présenté dans une saison inventée.
+func (info *tvInfo) seasonFor(season, episode int) (int, bool) {
+	if season < 1900 || info.Seasons[season] > 0 {
+		return season, true
+	}
+	found := 0
+	for n, y := range info.SeasonYears {
+		if y != season || n <= 0 {
+			continue
+		}
+		if found != 0 {
+			return 0, false // deux saisons la même année : ambigu
+		}
+		found = n
+	}
+	if found == 0 || episode > info.Seasons[found] {
+		return 0, false
+	}
+	return found, true
+}
+
+// sourceSeason : la saison telle que la source (pack, NZB) la nomme.
+func (v *version) sourceSeason() int {
+	if v.srcSeason != 0 {
+		return v.srcSeason
+	}
+	return v.season
+}
+
+// renumber passe une version dans la saison TMDB, en gardant celle de la source.
+// Étapes du nom d'un épisode tant qu'il n'est pas fini (finishName).
+const (
+	namePartDone    uint8 = iota // v.name est le nom présenté
+	namePartRelease              // v.name est le nom de fichier de la release, sans préfixe ni [hash]
+	namePartFile                 // v.name est le nom de fichier final, sans préfixe
+)
+
+// finishName donne son nom présenté à un épisode retenu : « Série - S01E02 - fichier [hash].ext ».
+func (v *version) finishName(show string) {
+	switch v.namePart {
+	case namePartDone:
+		return
+	case namePartRelease:
+		v.name = versionFileName(v.name, v.infoHash)
+	}
+	v.name = fmt.Sprintf("%s - S%02dE%02d - %s", show, v.season, v.episode, v.name)
+	v.namePart = namePartDone
+}
+
+func (v *version) renumber(season int) {
+	if season != v.season {
+		v.srcSeason, v.season = v.season, season
+	}
 }
 
 type tmdbClient struct {
@@ -125,7 +187,8 @@ func (c *tmdbClient) get(ctx context.Context, id int64) *tvInfo {
 	c.mu.Lock()
 	hit := c.cache[id]
 	c.mu.Unlock()
-	if hit != nil && time.Since(time.Unix(hit.Fetched, 0)) < tmdbTTL {
+	// Réponse d'avant les années de saison : à relire.
+	if hit != nil && time.Since(time.Unix(hit.Fetched, 0)) < tmdbTTL && (hit.Missing || hit.SeasonYears != nil) {
 		return hit
 	}
 	<-c.tick.C // ~30 requêtes/s au plus
@@ -135,15 +198,16 @@ func (c *tmdbClient) get(ctx context.Context, id int64) *tvInfo {
 		return hit // ancienne réponse si on en a une
 	}
 	defer resp.Body.Close()
-	info := &tvInfo{Fetched: time.Now().Unix(), Seasons: map[int]int{}}
+	info := &tvInfo{Fetched: time.Now().Unix(), Seasons: map[int]int{}, SeasonYears: map[int]int{}}
 	switch resp.StatusCode {
 	case http.StatusOK:
 		var d struct {
 			Name         string `json:"name"`
 			FirstAirDate string `json:"first_air_date"`
 			Seasons      []struct {
-				SeasonNumber int `json:"season_number"`
-				EpisodeCount int `json:"episode_count"`
+				SeasonNumber int    `json:"season_number"`
+				EpisodeCount int    `json:"episode_count"`
+				AirDate      string `json:"air_date"`
 			} `json:"seasons"`
 		}
 		if json.NewDecoder(resp.Body).Decode(&d) != nil {
@@ -156,6 +220,9 @@ func (c *tmdbClient) get(ctx context.Context, id int64) *tvInfo {
 		for _, s := range d.Seasons {
 			if s.EpisodeCount > 0 {
 				info.Seasons[s.SeasonNumber] = s.EpisodeCount
+			}
+			if y, err := strconv.Atoi(s.AirDate[:min(4, len(s.AirDate))]); err == nil && y > 0 {
+				info.SeasonYears[s.SeasonNumber] = y
 			}
 		}
 	case http.StatusNotFound:
@@ -324,6 +391,7 @@ func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []al
 	imdb := majority(imdbCount)
 	type epKey struct{ s, e int }
 	cands := map[epKey][]*version{}
+	showName := cleanName(info.Name)
 	seen := map[string]bool{}
 	for _, r := range rows {
 		if seen[r.hash] {
@@ -350,6 +418,10 @@ func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []al
 			return c
 		}, r.raw)), " "))
 		for _, c := range covs {
+			season, ok := info.seasonFor(c.season, c.episode)
+			if !ok {
+				continue
+			}
 			base := c.fileName
 			if base == "" {
 				base = r.raw
@@ -362,7 +434,7 @@ func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []al
 				pj, _ = json.Marshal(pi2)
 			}
 			v := &version{
-				id:         fmt.Sprintf("%s-s%02de%02d", r.id, c.season, c.episode),
+				id:         fmt.Sprintf("%s-s%02de%02d", r.id, season, c.episode),
 				size:       uint64(c.size),
 				mtime:      time.Unix(r.created, 0),
 				infoHash:   r.hash,
@@ -381,20 +453,28 @@ func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []al
 				releaseKey: relKey,
 				remux:      isRemux(r.raw, pd.Quality),
 			}
-			v.name = fmt.Sprintf("%s - S%02dE%02d - %s", cleanName(info.Name), c.season, c.episode, versionFileName(base, r.hash))
-			k := epKey{c.season, c.episode}
+			v.renumber(season)
+			// Nom construit après la sélection (finishName) : la plupart des candidats sont
+			// écartés, et le nom coûtait des Go d'allocations par chargement.
+			v.name, v.namePart = base, namePartRelease
+			k := epKey{season, c.episode}
 			cands[k] = append(cands[k], v)
 		}
 	}
 	// Fichiers des Alkodiques : un par épisode, sauf ceux qu'un torrent donne déjà.
 	for _, r := range alko {
-		k := epKey{r.season, r.episode}
+		season, ok := info.seasonFor(r.season, r.episode)
+		if !ok {
+			continue
+		}
+		k := epKey{season, r.episode}
 		if r.episode <= 0 || sameFile(cands[k], r.size) {
 			continue
 		}
 		if v := alkoVersion(cfg, r, "series"); v != nil {
 			v.imdb = imdb
-			v.name = fmt.Sprintf("%s - S%02dE%02d - %s", cleanName(info.Name), r.season, r.episode, v.name)
+			v.renumber(season)
+			v.namePart = namePartFile
 			cands[k] = append(cands[k], v)
 		}
 	}
@@ -408,10 +488,14 @@ func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []al
 		}
 	}
 	for _, r := range nzbs {
+		season, ok := info.seasonFor(r.Season, r.Episode)
+		if !ok {
+			continue
+		}
 		eps := []int{r.Episode}
 		size := estimatedFileSize(r.Size)
 		if r.Episode == 0 {
-			n := info.Seasons[r.Season]
+			n := info.Seasons[season]
 			if n == 0 {
 				continue
 			}
@@ -424,8 +508,9 @@ func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []al
 		for _, e := range eps {
 			if v := usenetVersion(cfg, r, r.Season, e, size); v != nil {
 				v.imdb = imdb
-				v.name = fmt.Sprintf("%s - S%02dE%02d - %s", cleanName(info.Name), r.Season, e, v.name)
-				k := epKey{r.Season, e}
+				v.renumber(season)
+				v.namePart = namePartFile
+				k := epKey{season, e}
 				cands[k] = append(cands[k], v)
 			}
 		}
@@ -451,6 +536,14 @@ func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []al
 		vs = selectVersions(vs, cfg, 0, cfg.seriesPerQuality)
 		vs = mergeSameFile(vs)
 		attachAlkoSpares(all, vs)
+		for _, v := range vs {
+			v.finishName(showName)
+		}
+		for _, v := range all {
+			if isAlko(v) { // remplaçantes possibles (spares) : leur nom sert au classement
+				v.finishName(showName)
+			}
+		}
 		if len(vs) == 0 {
 			continue
 		}

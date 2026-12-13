@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ type watchConfig struct {
 	siloKeyFile string        // SFFS_SILO_KEY_FILE : fichier de la clé, relu à chaque passage (clé créée après le démarrage)
 	siloFilms   string        // SFFS_SILO_FILMS : chemin du dossier films vu par Silo (défaut /mnt/sf/films)
 	siloSeries  string        // SFFS_SILO_SERIES (défaut /mnt/sf/series)
+	siloMusic   string        // SFFS_SILO_MUSIC (défaut : dossier musique à côté de siloFilms)
 }
 
 func loadWatchConfig() watchConfig {
@@ -46,6 +48,10 @@ func loadWatchConfig() watchConfig {
 	if v := os.Getenv("SFFS_SILO_SERIES"); v != "" {
 		w.siloSeries = v
 	}
+	w.siloMusic = path.Join(path.Dir(w.siloFilms), envOr("SFFS_MUSIC_DIR", "musique"))
+	if v := os.Getenv("SFFS_SILO_MUSIC"); v != "" {
+		w.siloMusic = v
+	}
 	return w
 }
 
@@ -53,8 +59,8 @@ func loadWatchConfig() watchConfig {
 // (xmin), pas par updated_at : les torrents reçus par la synchronisation de StreamFusion gardent la
 // date de leur source, plus ancienne, et ne seraient jamais vus. xmin change à chaque écriture.
 //
-// Le repère wm est un numéro de transaction sur 64 bits (pg_snapshot_xmin : toute transaction
-// antérieure est terminée). xmin n'a que 32 bits : la requête en tient compte s'il a rebouclé.
+// Le repère wm est un numéro de transaction sur 64 bits (localSnapshotSQL : toute transaction
+// antérieure qui écrit dans cette base est terminée). xmin n'a que 32 bits : la requête en tient compte s'il a rebouclé.
 
 // watermark renvoie le repère de départ de la surveillance.
 func watermark(ctx context.Context, dsn string) (int64, error) {
@@ -63,10 +69,35 @@ func watermark(ctx context.Context, dsn string) (int64, error) {
 		return 0, err
 	}
 	defer conn.Close(context.Background())
-	var wm int64
-	err = conn.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot())::text::bigint`).Scan(&wm)
+	var wm, xmax int64
+	err = conn.QueryRow(ctx, localSnapshotSQL).Scan(&wm, &xmax)
 	return wm, err
 }
+
+// localSnapshotSQL renvoie le repère et le xmax de l'instantané courant. Le repère est le plus
+// ancien numéro de transaction encore en cours qui écrit dans CETTE base, et non
+// pg_snapshot_xmin : les numéros de transaction sont communs à toute l'instance, et une longue
+// transaction d'une autre base (un scan Silo de plusieurs heures sur le même Postgres) figeait
+// sinon le repère, faisant relire à chaque passage tout ce qui avait changé depuis (contrôle
+// complet chaque minute). Un écrivain prend un verrou de relation dans sa base avant d'obtenir
+// son numéro de transaction ; pg_locks est lisible sans privilège.
+const localSnapshotSQL = `
+with s as (select pg_current_snapshot() as s),
+writers as (
+  select distinct t.transactionid::text::bigint as x
+    from pg_locks r
+    join pg_locks t on t.virtualtransaction = r.virtualtransaction and t.locktype = 'transactionid'
+   where r.locktype = 'relation'
+     and r.database = (select oid from pg_database where datname = current_database())
+     and r.mode in ('RowExclusiveLock', 'ShareUpdateExclusiveLock', 'ShareRowExclusiveLock',
+                    'ExclusiveLock', 'AccessExclusiveLock')
+)
+select coalesce((select min(x::text::bigint)
+                   from pg_snapshot_xip(s.s) as x
+                  where x::text::bigint & 4294967295 in (select writers.x from writers)),
+                pg_snapshot_xmax(s.s)::text::bigint),
+       pg_snapshot_xmax(s.s)::text::bigint
+  from s`
 
 // Empreinte des sources d'un titre dans StreamFusion : nombre de sources et XOR des hachages de leurs
 // info_hash. Les tâches de fond de StreamFusion réécrivent des dizaines de milliers de lignes (xmin
@@ -144,8 +175,7 @@ func changedSince(ctx context.Context, dsn string, wm int64, fps map[titleKey]ti
 	// Repère suivant pris avant la lecture : une transaction encore en cours a un numéro au moins
 	// égal, elle sera vue au passage suivant. Une ligne vue deux fois ne coûte qu'une comparaison.
 	var xmax int64
-	if err := conn.QueryRow(ctx, `select pg_snapshot_xmin(s)::text::bigint, pg_snapshot_xmax(s)::text::bigint
-	                                from pg_current_snapshot() s`).Scan(&newWM, &xmax); err != nil {
+	if err := conn.QueryRow(ctx, localSnapshotSQL).Scan(&newWM, &xmax); err != nil {
 		return nil, nil, wm, err
 	}
 	lo, hi := wm&0xffffffff, xmax&0xffffffff
@@ -446,12 +476,19 @@ func (s *siloNotifier) flush(ctx context.Context) {
 	var paths []string
 	if len(dirs) > maxSubtreeScans {
 		films, series := false, false
+		music := false
 		for _, d := range dirs {
-			if len(d) > 6 && d[:6] == "films/" {
+			switch {
+			case len(d) > 6 && d[:6] == "films/":
 				films = true
-			} else {
+			case strings.HasPrefix(d, musicPrefix):
+				music = true
+			default:
 				series = true
 			}
+		}
+		if music {
+			paths = append(paths, s.wc.siloMusic)
 		}
 		if films {
 			paths = append(paths, s.wc.siloFilms)
@@ -515,6 +552,9 @@ func (s *siloNotifier) flush(ctx context.Context) {
 func (s *siloNotifier) siloPath(d string) string {
 	if len(d) > 6 && d[:6] == "films/" {
 		return s.wc.siloFilms + "/" + d[6:]
+	}
+	if rest, ok := strings.CutPrefix(d, musicPrefix); ok {
+		return s.wc.siloMusic + "/" + rest
 	}
 	return s.wc.siloSeries + "/" + d[len("series/"):]
 }

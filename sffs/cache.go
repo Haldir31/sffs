@@ -41,6 +41,7 @@ type streamSrc struct {
 	file    string
 	remux   bool
 	size    int64 // taille annoncée (fichiers des Alkodiques), 0 si inconnue
+	season  int   // remplaçante Usenet : saison telle que sa release la nomme
 }
 
 type cacheEntry struct {

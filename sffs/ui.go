@@ -92,6 +92,8 @@ func startUI(cfg config, wc watchConfig, dataDir string) *uiServer {
 	mux.Handle("POST /api/request", u.authOrKey(u.requestTitle))
 	mux.Handle("GET /api/request/status", u.authOrKey(u.requestStatus))
 	mux.Handle("GET /api/usenet", u.auth(u.usenetStatus))
+	mux.Handle("GET /api/music", u.auth(musicStatus))
+	mux.Handle("POST /api/music/add", u.authOrKey(musicAdd))
 	mux.Handle("GET /api/usenet/servers", u.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, usenet.serversView()) }))
 	mux.Handle("PUT /api/usenet/servers", u.auth(u.usenetSaveServers))
 	mux.Handle("POST /api/usenet/servers/test", u.auth(u.usenetTestServer))
@@ -379,6 +381,7 @@ var configDefs = []configDef{
 
 	{group: "Ressources", name: "GOMAXPROCS", desc: "Cœurs utilisés par Go"},
 	{group: "Ressources", name: "GOMEMLIMIT", desc: "Plafond mémoire du ramasse-miettes"},
+	{group: "Ressources", name: "SFFS_PPROF", desc: "Diagnostic pprof (127.0.0.1:<port>), désactivé par défaut"},
 }
 
 func (u *uiServer) config(w http.ResponseWriter, r *http.Request) {

@@ -687,6 +687,9 @@ func attrInt(s string) int {
 
 // refOf traduit un résultat de l'indexeur ; nil s'il est inutilisable (pas de TMDB, protégé par
 // mot de passe, illisible, aucune langue préférée quand elles sont exigées).
+// reSeasonPack : « S03 » seul dans un nom de release (pack de saison).
+var reSeasonPack = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})(?:[^0-9e]|$)`)
+
 func (s *usenetSvc) refOf(ix usenetIndexer, it nzbItem, series bool) *usenetRef {
 	a := map[string]string{}
 	for _, at := range it.Attrs {
@@ -751,7 +754,7 @@ func (s *usenetSvc) refOf(ix usenetIndexer, it nzbItem, series bool) *usenetRef 
 			r.Season, r.Episode = ps, pe
 		}
 		if r.Season == 0 {
-			if m := regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})(?:[^0-9e]|$)`).FindStringSubmatch(name); m != nil {
+			if m := reSeasonPack.FindStringSubmatch(name); m != nil {
 				r.Season = attrInt(m[1]) // pack de saison
 			}
 		}
@@ -1123,7 +1126,7 @@ func (s *usenetSvc) markDead(key, reason string) {
 // resolve renvoie l'adresse WebDAV du fichier chez InfiniDysk, après y avoir confié le NZB si
 // besoin. C'est le seul endroit où un NZB est récupéré : à la lecture.
 func (s *usenetSvc) resolve(ctx context.Context, v *version) (string, error) {
-	return s.resolveKey(ctx, strings.TrimPrefix(v.infoHash, usenetPrefix), v.season, v.episode, v.id)
+	return s.resolveKey(ctx, strings.TrimPrefix(v.infoHash, usenetPrefix), v.sourceSeason(), v.episode, v.id)
 }
 
 // resolveKey : comme resolve, pour une release donnée (version Usenet ou remplaçante).
@@ -1447,7 +1450,7 @@ func pickJobFile(files map[string]int64, season, episode int) (string, bool) {
 // fileURL : adresse du fichier de la version : nzb://… en lecture directe, sinon WebDAV
 // d'InfiniDysk (avec identifiants) s'il y est toujours présenté.
 func (s *usenetSvc) fileURL(job *usenetJob, v *version) (string, bool) {
-	f, ok := pickJobFile(job.Files, v.season, v.episode)
+	f, ok := pickJobFile(job.Files, v.sourceSeason(), v.episode)
 	if !ok {
 		return "", false
 	}
@@ -1576,10 +1579,11 @@ func (s *usenetSvc) bestFor(k gateKey, v *version) *streamSrc {
 		return [4]int{c.langScore, order[c.bucket], pack, -int(r.Pub.Unix() / 3600)}
 	}
 	for _, r := range refs {
-		if k.series && (r.Season != v.season || (r.Episode != 0 && r.Episode != v.episode)) {
+		// Saison TMDB ou celle de la release d'origine (« S2026E03 », seasonFor).
+		if k.series && (r.Season != v.season && r.Season != v.sourceSeason() || (r.Episode != 0 && r.Episode != v.episode)) {
 			continue
 		}
-		c := usenetVersion(s.sffs, r, v.season, v.episode, estimatedFileSize(r.Size))
+		c := usenetVersion(s.sffs, r, r.Season, v.episode, estimatedFileSize(r.Size))
 		if c == nil {
 			continue
 		}
@@ -1600,7 +1604,7 @@ func (s *usenetSvc) bestFor(k gateKey, v *version) *streamSrc {
 	if best == nil || best.langScore >= len(s.sffs.langs) && s.sffs.requireHD {
 		return nil
 	}
-	return &streamSrc{hash: best.infoHash, instant: true, bucket: best.bucket, file: bestRef.Name, remux: best.remux}
+	return &streamSrc{hash: best.infoHash, instant: true, bucket: best.bucket, file: bestRef.Name, remux: best.remux, season: bestRef.Season}
 }
 
 // indexerOf : indexeur d'une release Usenet d'après sa clé ("" si inconnue).

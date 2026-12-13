@@ -208,8 +208,10 @@ type version struct {
 	tmdb      int64  // film ou série (remplaçante Usenet)
 	mediaType string // "movie" ou "series"
 	season    int
+	srcSeason int // saison dans la source (fichier, pack, NZB) quand elle diffère de celle de TMDB (seasonFor)
 	episode   int
-	sizeExact bool // false : taille estimée (épisode dans un pack), corrigée à l'armement
+	sizeExact bool  // false : taille estimée (épisode dans un pack), corrigée à l'armement
+	namePart  uint8 // séries : étape du nom tant qu'il n'est pas fini (finishName)
 
 	sub       *streamSrc // source en cache servie à la place de celle-ci (hors cache), ou nil
 	origSize  uint64
@@ -581,16 +583,28 @@ var langPatterns = map[string]*regexp.Regexp{
 
 // langScore : rang de la première langue préférée présente (titre de release ou langues
 // détectées par StreamFusion), ou len(prefs) si aucune.
+// langPattern : motif d'une langue préférée ; une langue absente de langPatterns est compilée
+// une seule fois puis gardée.
+var langExtra sync.Map // string -> *regexp.Regexp
+
+func langPattern(p string) *regexp.Regexp {
+	if re := langPatterns[p]; re != nil {
+		return re
+	}
+	if re, ok := langExtra.Load(p); ok {
+		return re.(*regexp.Regexp)
+	}
+	re, _ := langExtra.LoadOrStore(p, regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(p)+`\b`))
+	return re.(*regexp.Regexp)
+}
+
 func langScore(prefs []string, raw string, lists ...[]string) int {
 	text := raw
 	for _, l := range lists {
 		text += " " + strings.Join(l, " ")
 	}
 	for i, p := range prefs {
-		re := langPatterns[p]
-		if re == nil {
-			re = regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(p) + `\b`)
-		}
+		re := langPattern(p)
 		if re.MatchString(text) {
 			return i
 		}
@@ -598,16 +612,23 @@ func langScore(prefs []string, raw string, lists ...[]string) int {
 	return len(prefs)
 }
 
+// Compilées une fois : bucketOf est appelé pour chaque version à chaque chargement (des
+// centaines de milliers de fois), et une compilation par appel pesait 11 Go d'allocations.
+var (
+	reBucket2160 = regexp.MustCompile(`2160p|\b4k\b|\buhd\b`)
+	reBucket480  = regexp.MustCompile(`480p|576p|\bsd\b|dvdrip`)
+)
+
 func bucketOf(resolution, raw string) string {
 	t := strings.ToLower(resolution + " " + raw)
 	switch {
-	case regexp.MustCompile(`2160p|\b4k\b|\buhd\b`).MatchString(t):
+	case reBucket2160.MatchString(t):
 		return "2160"
 	case strings.Contains(t, "1080"):
 		return "1080"
 	case strings.Contains(t, "720p"):
 		return "720"
-	case regexp.MustCompile(`480p|576p|\bsd\b|dvdrip`).MatchString(t):
+	case reBucket480.MatchString(t):
 		return "480"
 	}
 	return "unknown"
@@ -937,7 +958,7 @@ func (r *resolver) playbackURL(v *version) string {
 	}
 	typ := "movie"
 	if v.mediaType == "series" {
-		typ, season, episode = "series", fmt.Sprintf("S%02d", v.season), fmt.Sprintf("E%02d", v.episode)
+		typ, season, episode = "series", fmt.Sprintf("S%02d", v.sourceSeason()), fmt.Sprintf("E%02d", v.episode)
 	}
 	q := map[string]any{
 		"magnet":           "magnet:?xt=urn:btih:" + v.infoHash,
@@ -1018,7 +1039,11 @@ func (r *resolver) resolve(ctx context.Context, v *version, fresh bool) (string,
 	r.mu.Unlock()
 	if isUsenetSub(sub) { // remplaçante Usenet (usenet.go)
 		t0 := time.Now()
-		u, err := usenet.resolveKey(ctx, strings.TrimPrefix(sub.hash, usenetPrefix), v.season, v.episode, v.id)
+		season := v.season
+		if sub.season > 0 {
+			season = sub.season
+		}
+		u, err := usenet.resolveKey(ctx, strings.TrimPrefix(sub.hash, usenetPrefix), season, v.episode, v.id)
 		if err != nil {
 			return "", err
 		}
@@ -1716,6 +1741,7 @@ func main() {
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	cfg := loadConfig()
 	ctx := context.Background()
+	startPprof()
 
 	knownPath := os.Getenv("SFFS_KNOWN_CACHE")
 	if knownPath == "" {
@@ -1724,7 +1750,7 @@ func main() {
 	loadKnown(knownPath)
 	dataDir := filepath.Dir(knownPath)
 	configureGate(cfg.alkoOnly, envOr("SFFS_UNLOCK_FILE", filepath.Join(dataDir, "unlocked.json")))
-	if cfg.alkoOnly {
+	if _, musicOn := loadMusicConf(dataDir); cfg.alkoOnly || musicOn {
 		startUnlockSocket(os.Getenv("SFFS_API_SOCKET"))
 	}
 	configureCommunity()
@@ -1779,6 +1805,9 @@ func main() {
 		go root.watchLoop(wc, wm, fps, silo)
 	}
 	go community.loop(ctx, cfg.dsn)
+	// Le chargement initial a alloué plusieurs fois le catalogue final : rendre au système la
+	// mémoire libérée plutôt que la garder réservée jusqu'au prochain rechargement.
+	debug.FreeOSMemory()
 	sec := time.Minute
 	server, err := fs.Mount(cfg.mount, root, &fs.Options{
 		MountOptions: fuse.MountOptions{
@@ -1804,6 +1833,7 @@ func main() {
 		log.Fatalf("montage %s: %v", cfg.mount, err)
 	}
 	log.Printf("monté sur %s", cfg.mount)
+	startMusic(ctx, root.EmbeddedInode(), st, silo, dataDir)
 	stats.setPhase("monté")
 	ui.setState(st, root)
 	go silo.libraryLoop(cfg.series)
