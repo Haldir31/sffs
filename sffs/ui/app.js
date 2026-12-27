@@ -141,15 +141,17 @@ async function loadChanges() {
 
 function renderChanges() {
   const q = $("chg-search").value.trim().toLowerCase();
-  const st = $("chg-state").value, kind = $("chg-kind").value;
+  const st = $("chg-state").value, kind = $("chg-kind").value, src = $("chg-source").value;
+  // Avec une source choisie : seulement les titres qui en ont reçu des fichiers, et ces fichiers-là.
+  const added = (c) => (src ? c.added_by?.[src] || 0 : c.added);
   const days = +$("chg-period").value;
   const rows = changes.filter((c) => serverNow - new Date(c.at) < days * 86400e3 &&
-    (!st || c.state === st) && (!kind || c.kind === kind) && (!q || c.dir.toLowerCase().includes(q)));
+    (!st || c.state === st) && (!kind || c.kind === kind) && (!src || added(c) > 0) && (!q || c.dir.toLowerCase().includes(q)));
   const count = (f) => rows.filter(f).length;
   $("chg-tiles").innerHTML = [
     tile("Titres touchés", num(rows.length), days === 1 ? "sur 24 heures" : `sur ${days} jours`),
     tile("Nouveaux titres", num(count((c) => c.state === "nouveau")), `${plural(count((c) => c.state === "nouveau" && c.kind === "film"), "film")} · ${plural(count((c) => c.state === "nouveau" && c.kind === "série"), "série")}`),
-    tile("Fichiers ajoutés", num(rows.reduce((a, c) => a + c.added, 0)), "nouvelles versions ou épisodes"),
+    tile("Fichiers ajoutés", num(rows.reduce((a, c) => a + added(c), 0)), "nouvelles versions ou épisodes"),
     tile("Fichiers retirés", num(rows.reduce((a, c) => a + c.removed, 0)), `${plural(count((c) => c.state === "retiré"), "titre")} disparu${count((c) => c.state === "retiré") > 1 ? "s" : ""}`),
   ].join("");
   $("changes").innerHTML = rows.length ? rows.slice(0, 1000).map((c) => {
@@ -158,8 +160,9 @@ function renderChanges() {
     return `<tr><td class="when">${esc(when(c.at))}</td>
       <td><button class="linkish title" data-goto-kind="${esc(c.kind)}" data-goto-dir="${esc(c.dir)}">${esc(dirTitle(c.dir))}</button>${link ? ` <a class="ext small" href="${esc(link)}" target="_blank" rel="noopener noreferrer">TMDB</a>` : ""}</td>
       <td class="muted">${esc(c.kind)}</td><td>${badge(label, cls)}</td>
-      <td class="num">${c.added ? "+" + num(c.added) : "–"}</td><td class="num">${c.removed ? "−" + num(c.removed) : "–"}</td></tr>`;
-  }).join("") : `<tr><td colspan="6" class="empty">${changes.length ? "Aucun titre pour ces filtres" : "Aucun changement enregistré depuis la mise en service de cet historique"}</td></tr>`;
+      <td>${Object.keys(c.added_by || {}).sort().map((s) => sourceBadge(s)).join(" ") || "–"}</td>
+      <td class="num">${added(c) ? "+" + num(added(c)) : "–"}</td><td class="num">${c.removed ? "−" + num(c.removed) : "–"}</td></tr>`;
+  }).join("") : `<tr><td colspan="7" class="empty">${changes.length ? "Aucun titre pour ces filtres" : "Aucun changement enregistré depuis la mise en service de cet historique"}</td></tr>`;
 }
 let serverNow = Date.now(); // heure de sffs (les lectures sont datées par lui)
 const lastBytes = new Map(); // id -> {bytes, t} : débit entre deux actualisations
@@ -817,7 +820,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => selectTab(b.dataset.tab));
   initServers();
   for (const id of ["play-search", "play-filter", "play-source", "play-period"]) $(id).addEventListener("input", renderPlays);
-  for (const id of ["chg-search", "chg-state", "chg-kind", "chg-period"]) $(id).addEventListener("input", renderChanges);
+  for (const id of ["chg-search", "chg-state", "chg-kind", "chg-source", "chg-period"]) $(id).addEventListener("input", renderChanges);
   const togglePass = (ev) => {
     const tr = ev.target.closest("tr[data-pass]");
     if (!tr || (ev.type === "keydown" && ev.key !== "Enter" && ev.key !== " ")) return;

@@ -141,6 +141,13 @@ func (r *resolver) cached(ctx context.Context, v *version) bool {
 	return true
 }
 
+// subOf : remplaçante actuelle de v (nil si aucune).
+func (r *resolver) subOf(v *version) *streamSrc {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return v.sub
+}
+
 func isUsenetSub(s *streamSrc) bool { return s != nil && strings.HasPrefix(s.hash, usenetPrefix) }
 
 const alkoDownTTL = 6 * time.Hour
@@ -184,6 +191,21 @@ func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 			stats.playStatus(v.id, "uncached", "", "")
 		}
 		return ok
+	}
+	if r.cfg.strict && !isAlko(v) { // torrent validé chez AllDebrid, sinon rien (validate.go)
+		if valid.file(v) == nil {
+			stats.playStatus(v.id, "uncached", "", "")
+			return false
+		}
+		stats.playStatus(v.id, "cache", "", "")
+		return true
+	}
+	if r.cfg.strict && isUsenetSub(r.subOf(v)) && !usenet.isDead(strings.TrimPrefix(r.subOf(v).hash, usenetPrefix)) {
+		return true // remplaçante Usenet déjà choisie : mêmes octets
+	}
+	if r.cfg.strict { // aucun torrent, même en remplacement : une release Usenet ou rien (gate.go)
+		stats.playStatus(v.id, "uncached", "", "")
+		return false
 	}
 	if v.imdb == "" {
 		stats.playStatus(v.id, "no_imdb", "", "") // sans IMDb, pas de liste StreamFusion à consulter

@@ -376,6 +376,8 @@ func loadSeries(ctx context.Context, cfg config) ([]*show, error) {
 }
 
 func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []alkoRow, nzbs []*usenetRef) *show {
+	validOnly := cfg.strict // torrents : seulement ceux validés chez AllDebrid (validate.go)
+	cfg = gate.configFor(cfg, gateKey{series: true, tmdb: tmdb}, len(alko) > 0 || len(nzbs) > 0)
 	name := cleanName(info.Name)
 	if info.Year > 0 {
 		name += fmt.Sprintf(" (%d)", info.Year)
@@ -454,6 +456,9 @@ func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []al
 				remux:      isRemux(r.raw, pd.Quality),
 			}
 			v.renumber(season)
+			if validOnly && !valid.apply(v) {
+				continue
+			}
 			// Nom construit après la sélection (finishName) : la plupart des candidats sont
 			// écartés, et le nom coûtait des Go d'allocations par chargement.
 			v.name, v.namePart = base, namePartRelease
@@ -558,7 +563,10 @@ func buildShow(cfg config, tmdb int64, info *tvInfo, rows []seriesRow, alko []al
 			if vs[i].episode != vs[j].episode {
 				return vs[i].episode < vs[j].episode
 			}
-			return vs[i].name < vs[j].name
+			if vs[i].name != vs[j].name {
+				return vs[i].name < vs[j].name
+			}
+			return vs[i].id < vs[j].id
 		})
 		used := map[string]int{}
 		for _, v := range vs {

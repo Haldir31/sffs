@@ -10,6 +10,13 @@ package main
 // indexeurs Usenet). La liste des titres demandés est gardée sur disque
 // (SFFS_UNLOCK_FILE). Rien n'est demandé au débrideur ici : la disponibilité
 // est vérifiée à la lecture, comme pour toute version.
+//
+// SFFS_STRICT_SOURCES=1 (implique SFFS_ALKO_ONLY) : les titres non demandés ne montrent que
+// leurs fichiers des Alkodiques et leurs releases Usenet, aucun torrent de StreamFusion.
+//
+// Les torrents d'un titre demandé sont testés chez AllDebrid, les meilleurs d'abord, et seuls
+// ceux qui y sont prêts sont présentés (validate.go). Ses versions sont montrées sans filtre de
+// langue, de qualité ni d'encodage (open). Un import groupé ne teste aucun torrent.
 
 import (
 	"crypto/subtle"
@@ -52,6 +59,7 @@ type unlockEntry struct {
 
 type titleGate struct {
 	enabled  bool
+	strict   bool // SFFS_STRICT_SOURCES : torrents pour les seuls titres demandés
 	path     string
 	mu       sync.Mutex
 	unlocked map[gateKey]unlockEntry // titres demandés
@@ -72,6 +80,10 @@ func configureGate(enabled bool, path string) {
 	if dropped := g.load(); dropped > 0 {
 		log.Printf("catalogue : %d titres débloqués sans demande (historique, recherche, Usenet) retirés de la liste", dropped)
 		g.save()
+	}
+	if g.strict {
+		log.Printf("catalogue : Alkodiques et Usenet seulement, toutes sources pour %d titres demandés", len(g.unlocked))
+		return
 	}
 	log.Printf("catalogue : Alkodiques, Usenet et %d titres demandés", len(g.unlocked))
 }
@@ -141,6 +153,54 @@ func (g *titleGate) allow(series bool, tmdb int64, own bool) bool {
 	return ok
 }
 
+// openPerQuality : versions gardées par qualité pour un titre ouvert. Une série populaire a des
+// centaines de torrents par épisode.
+const openPerQuality = 15
+
+// open : le titre est-il présenté sans filtre ? own : il a un fichier des Alkodiques ou une
+// release Usenet.
+func (g *titleGate) open(k gateKey, own bool) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.enabled {
+		return false
+	}
+	e, ok := g.unlocked[k]
+	return ok && (!own || e.Reason == "demande")
+}
+
+// configFor : réglages de sélection du titre, sans filtre s'il est ouvert.
+func (g *titleGate) configFor(cfg config, k gateKey, own bool) config {
+	if cfg.candidates {
+		return cfg
+	}
+	if g.open(k, own) {
+		cfg.strict, cfg.requireHD = false, false
+		cfg.allVersions, cfg.remux = true, true
+		cfg.maxPerQuality = openPerQuality
+	}
+	return cfg
+}
+
+// isAsked : titre demandé un par un (pas un import groupé), dont les torrents peuvent être testés.
+func (g *titleGate) isAsked(k gateKey) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.unlocked[k].Reason == "demande"
+}
+
+func (g *titleGate) asked() []gateKey {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []gateKey
+	for k, e := range g.unlocked {
+		if e.Reason == "demande" {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
 // unlock débloque un titre masqué et demande son chargement ; false s'il était déjà présenté.
 func (g *titleGate) unlock(k gateKey, reason string) bool {
 	g.mu.Lock()
@@ -148,7 +208,8 @@ func (g *titleGate) unlock(k gateKey, reason string) bool {
 		g.mu.Unlock()
 		return false
 	}
-	if _, ok := g.unlocked[k]; ok {
+	// Un titre d'import redemandé dans Silo devient une vraie demande.
+	if e, ok := g.unlocked[k]; ok && (e.Reason == "demande" || reason != "demande") {
 		g.mu.Unlock()
 		return false
 	}

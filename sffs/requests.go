@@ -160,6 +160,7 @@ func (s *requestStore) add(k gateKey, title string, year int, who string) reques
 		default:
 		}
 	}
+	valid.ask(k)
 	s.search(r, false)
 	s.save()
 	return s.state(k)
@@ -192,6 +193,10 @@ func (s *requestStore) loop() {
 		s.mu.Lock()
 		var due []*titleRequest
 		for _, r := range s.items {
+			// Plus aucun fichier (torrents jamais validés, release retirée) : de nouveau en attente.
+			if !r.Available.IsZero() && catalogRoot != nil && titleVersions(r.key()) == 0 {
+				r.Available = time.Time{}
+			}
 			if r.Available.IsZero() && time.Since(r.LastSearch) >= requestRetry {
 				due = append(due, r)
 			}

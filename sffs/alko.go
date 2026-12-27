@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,7 +41,7 @@ func loadAlko(ctx context.Context, conn *pgx.Conn, kind string, ids []int64) (ma
 		q += ` and tmdb = any($2)`
 		args = append(args, ids)
 	}
-	rows, err := conn.Query(ctx, q+` order by tmdb, filename`, args...)
+	rows, err := conn.Query(ctx, q+` order by tmdb, filename, playback_id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("Alkodiques : %w", err)
 	}
@@ -59,6 +60,10 @@ func loadAlko(ctx context.Context, conn *pgx.Conn, kind string, ids []int64) (ma
 }
 
 type ffprobeOut struct {
+	Format struct {
+		Duration string `json:"duration"`
+		BitRate  string `json:"bit_rate"`
+	} `json:"format"`
 	Streams []struct {
 		CodecName string `json:"codec_name"`
 		CodecType string `json:"codec_type"`
@@ -92,6 +97,10 @@ func alkoProbe(r alkoRow, ext string) (probeInfo, []string) {
 	}
 	var fp ffprobeOut
 	_ = json.Unmarshal([]byte(r.media), &fp)
+	pi.Duration, _ = strconv.ParseFloat(fp.Format.Duration, 64)
+	if bps, _ := strconv.Atoi(fp.Format.BitRate); bps > 0 {
+		pi.Bitrate = bps / 1000
+	}
 	var langs []string
 	seen := map[string]bool{}
 	for _, s := range fp.Streams {

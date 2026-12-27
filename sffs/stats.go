@@ -76,6 +76,8 @@ type titleChange struct {
 	State   string    `json:"state"` // nouveau, modifié, retiré
 	Added   int       `json:"added"`
 	Removed int       `json:"removed"`
+	// AddedBy : fichiers ajoutés par source (usenet, alko, ad) ; absent des changements plus anciens.
+	AddedBy map[string]int `json:"added_by,omitempty"`
 }
 
 const changesMax = 3000 // titres modifiés gardés (sur disque avec l'historique)

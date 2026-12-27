@@ -484,6 +484,14 @@ func (s *usenetSvc) showRefs(ids []int64) map[int64][]*usenetRef {
 	return s.refsOf(true, ids)
 }
 
+// sortedRefs copie rs dans un ordre fixe : à égalité, la même release est choisie d'un démarrage à
+// l'autre. Sinon des milliers de titres changeraient de fichier, et Silo les rescannerait.
+func sortedRefs(rs []*usenetRef) []*usenetRef {
+	out := append([]*usenetRef(nil), rs...)
+	sort.Slice(out, func(i, j int) bool { return out[i].Indexer+"\x00"+out[i].GUID < out[j].Indexer+"\x00"+out[j].GUID })
+	return out
+}
+
 func (s *usenetSvc) refsOf(series bool, ids []int64) map[int64][]*usenetRef {
 	out := map[int64][]*usenetRef{}
 	if s == nil {
@@ -494,14 +502,14 @@ func (s *usenetSvc) refsOf(series bool, ids []int64) map[int64][]*usenetRef {
 	if len(ids) > 0 {
 		for _, id := range ids {
 			if rs := s.byKey[gateKey{series: series, tmdb: id}]; len(rs) > 0 {
-				out[id] = append([]*usenetRef(nil), rs...)
+				out[id] = sortedRefs(rs)
 			}
 		}
 		return out
 	}
 	for k, rs := range s.byKey {
 		if k.series == series {
-			out[k.tmdb] = append([]*usenetRef(nil), rs...)
+			out[k.tmdb] = sortedRefs(rs)
 		}
 	}
 	return out
@@ -762,10 +770,11 @@ func (s *usenetSvc) refOf(ix usenetIndexer, it nzbItem, series bool) *usenetRef 
 			return nil // intégrale ou numérotation inconnue
 		}
 	}
-	if unplayable(name, "") || excludedByChoice(s.sffs, name, "") {
+	cfg := gate.configFor(s.sffs, gateKey{series: r.Series, tmdb: r.TMDB}, true) // titre demandé : sans filtre
+	if unplayable(name, "") || excludedByChoice(cfg, name, "") {
 		return nil
 	}
-	if s.sffs.requireHD && !s.sffs.allVersions && langScore(s.sffs.langs, name, []string{r.Langs}) == len(s.sffs.langs) {
+	if cfg.requireHD && !cfg.allVersions && langScore(s.sffs.langs, name, []string{r.Langs}) == len(s.sffs.langs) {
 		return nil // aucune langue préférée : jamais retenue par la sélection
 	}
 	return r

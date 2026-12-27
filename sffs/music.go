@@ -8,6 +8,7 @@ package main
 //	SFFS_MUSIC_DIR                          nom du dossier (défaut musique)
 //	SFFS_MUSIC_FILE                         sélection (défaut <données>/deezer-music.json)
 //	SFFS_MUSIC_RELOAD                       relecture des discographies (défaut 24h)
+//	SFFS_MUSIC_QUALITY=flac                 pistes en FLAC quand Deezer en a un (compte HiFi), sinon MP3
 //
 // La sélection (JSON) : {"followed_artists": true, "record_types": ["album","ep","single"],
 // "artists": ["27"], "albums": ["302127"]}. Par défaut : la discographie des artistes suivis
@@ -54,6 +55,7 @@ type musicConf struct {
 	selFile  string
 	cacheDir string
 	every    time.Duration
+	flac     bool
 }
 
 func loadMusicConf(dataDir string) (musicConf, bool) {
@@ -77,6 +79,7 @@ func loadMusicConf(dataDir string) (musicConf, bool) {
 		selFile:  envOr("SFFS_MUSIC_FILE", filepath.Join(dataDir, "deezer-music.json")),
 		cacheDir: filepath.Join(dataDir, "deezer-music"),
 		every:    24 * time.Hour,
+		flac:     strings.EqualFold(os.Getenv("SFFS_MUSIC_QUALITY"), "flac"),
 	}
 	if v := os.Getenv("SFFS_MUSIC_RELOAD"); v != "" {
 		if d, err := time.ParseDuration(v); err == nil && d > 0 {
@@ -327,7 +330,8 @@ type dzTrack struct {
 	Disc     int     `json:"disc"`
 	Duration int     `json:"duration"`
 	Size     int64   `json:"size"`
-	Format   string  `json:"format"` // MP3_320 ou MP3_128
+	Format   string  `json:"format"`         // MP3_320 ou MP3_128
+	Flac     int64   `json:"flac,omitempty"` // taille du FLAC, 0 si Deezer n'en a pas
 	ISRC     string  `json:"isrc,omitempty"`
 	Explicit bool    `json:"explicit,omitempty"`
 	Gain     float64 `json:"gain,omitempty"`
@@ -346,6 +350,28 @@ type dzAlbum struct {
 	UPC        string    `json:"upc,omitempty"`
 	Tracks     []dzTrack `json:"tracks"`
 	Fetched    time.Time `json:"fetched"`
+	V          int       `json:"v,omitempty"` // dzAlbumV à la lecture : une fiche plus ancienne est relue
+}
+
+// dzAlbumV : version des fiches gardées sur disque (1 : taille des FLAC).
+const dzAlbumV = 1
+
+// stale : fiche à relire chez Deezer.
+func (a *dzAlbum) stale() bool { return a.V < dzAlbumV || time.Since(a.Fetched) > albumTTL }
+
+// served renvoie la piste telle qu'elle est présentée : en FLAC si demandé et disponible.
+func (t dzTrack) served(flac bool) *dzTrack {
+	if flac && t.Flac > 0 {
+		t.Size, t.Format = t.Flac, "FLAC"
+	}
+	return &t
+}
+
+func (t *dzTrack) ext() string {
+	if t.Format == "FLAC" {
+		return ".flac"
+	}
+	return ".mp3"
 }
 
 type dzDisco struct {
@@ -478,6 +504,7 @@ func (d *dzAPI) album(ctx context.Context, id string) (*dzAlbum, error) {
 			Duration json.Number `json:"DURATION"`
 			Size320  json.Number `json:"FILESIZE_MP3_320"`
 			Size128  json.Number `json:"FILESIZE_MP3_128"`
+			Flac     json.Number `json:"FILESIZE_FLAC"`
 			ISRC     string      `json:"ISRC"`
 			Gain     json.Number `json:"GAIN"`
 			Explicit json.Number `json:"EXPLICIT_LYRICS"`
@@ -490,7 +517,7 @@ func (d *dzAPI) album(ctx context.Context, id string) (*dzAlbum, error) {
 		return nil, err
 	}
 	a := &dzAlbum{ID: id, Title: strings.TrimSpace(pub.Title), Artist: strings.TrimSpace(pub.Artist.Name), ArtistID: pub.Artist.ID.String(),
-		Date: pub.ReleaseDate, RecordType: pub.RecordType, Label: pub.Label, Cover: pub.MD5, UPC: pub.UPC, Fetched: time.Now()}
+		Date: pub.ReleaseDate, RecordType: pub.RecordType, Label: pub.Label, Cover: pub.MD5, UPC: pub.UPC, Fetched: time.Now(), V: dzAlbumV}
 	if len(pub.Genres.Data) > 0 {
 		a.Genre = pub.Genres.Data[0].Name
 	}
@@ -515,6 +542,7 @@ func (d *dzAPI) album(ctx context.Context, id string) (*dzAlbum, error) {
 		t.Gain, _ = s.Gain.Float64()
 		n, _ = s.Explicit.Int64()
 		t.Explicit = n == 1
+		t.Flac, _ = s.Flac.Int64()
 		if sz, _ := s.Size320.Int64(); sz > 0 {
 			t.Size, t.Format = sz, "MP3_320"
 		} else if sz, _ := s.Size128.Int64(); sz > 0 {
@@ -554,7 +582,11 @@ func startMusic(ctx context.Context, root *fs.Inode, st *state, silo *siloNotifi
 		return
 	}
 	_ = os.MkdirAll(filepath.Join(conf.cacheDir, "covers"), 0o700)
-	m := &musicLib{conf: conf, api: newDzAPI(conf.arl), stream: newDzStreamer(conf.arl), st: st, silo: silo, reload: make(chan struct{}, 1)}
+	quality := dz.QualityHigh
+	if conf.flac {
+		quality = dz.QualityLossless
+	}
+	m := &musicLib{conf: conf, api: newDzAPI(conf.arl), stream: newDzStreamer(conf.arl, quality), st: st, silo: silo, reload: make(chan struct{}, 1)}
 	m.dir = root.NewPersistentInode(ctx, &fs.Inode{}, fs.StableAttr{Mode: syscall.S_IFDIR})
 	root.AddChild(conf.dir, m.dir, true)
 	music = m
@@ -568,7 +600,7 @@ func (m *musicLib) loop() {
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 		t0 := time.Now()
-		albums, err := m.catalog(ctx)
+		albums, stale, err := m.catalog(ctx, first)
 		if err != nil {
 			log.Printf("musique : catalogue Deezer non lu : %v", m.api.scrub(err))
 			m.mu.Lock()
@@ -586,6 +618,9 @@ func (m *musicLib) loop() {
 			go m.ensureLibrary()
 		}
 		cancel()
+		if stale {
+			m.requestReload()
+		}
 		select {
 		case <-t.C:
 		case <-m.reload:
@@ -617,7 +652,9 @@ func (m *musicLib) requestReload() {
 }
 
 // catalog lit la sélection et renvoie les albums retenus (cache disque, Deezer pour le reste).
-func (m *musicLib) catalog(ctx context.Context) ([]*dzAlbum, error) {
+// known : au démarrage, les fiches du disque servent telles quelles, même périmées, pour présenter
+// la bibliothèque tout de suite ; stale dit alors qu'un second passage doit les relire.
+func (m *musicLib) catalog(ctx context.Context, known bool) (list []*dzAlbum, stale bool, err error) {
 	sel := readMusicSelection(m.conf.selFile)
 	cache := m.loadCache()
 	defer m.saveCache(cache)
@@ -670,10 +707,12 @@ func (m *musicLib) catalog(ctx context.Context) ([]*dzAlbum, error) {
 	out := make([]*dzAlbum, 0, len(albumIDs))
 	for _, id := range albumIDs {
 		if err := ctx.Err(); err != nil {
-			return out, err
+			return out, stale, err
 		}
 		a := cache.Albums[id]
-		if a == nil || time.Since(a.Fetched) > albumTTL {
+		if known && a != nil && a.stale() {
+			stale = true
+		} else if a == nil || a.stale() {
 			na, err := m.api.album(ctx, id)
 			if err != nil {
 				if firstErr == nil {
@@ -691,7 +730,7 @@ func (m *musicLib) catalog(ctx context.Context) ([]*dzAlbum, error) {
 			out = append(out, a)
 		}
 	}
-	return out, firstErr
+	return out, stale, firstErr
 }
 
 // ---------------------------------------------------------------- arborescence
@@ -753,13 +792,14 @@ func (m *musicLib) apply(ctx context.Context, albums []*dzAlbum, notify bool) (a
 			discs = max(discs, t.Disc)
 		}
 		for i := range a.Tracks {
-			t := &a.Tracks[i]
-			fn := fmt.Sprintf("%02d - %s.mp3", t.Track, musicName(t.Title, 150))
+			t := a.Tracks[i].served(m.conf.flac)
+			ext := t.ext()
+			fn := fmt.Sprintf("%02d - %s%s", t.Track, musicName(t.Title, 150), ext)
 			if discs > 1 {
-				fn = fmt.Sprintf("%d-%02d - %s.mp3", t.Disc, t.Track, musicName(t.Title, 150))
+				fn = fmt.Sprintf("%d-%02d - %s%s", t.Disc, t.Track, musicName(t.Title, 150), ext)
 			}
 			if _, dup := ad.files[fn]; dup {
-				fn = strings.TrimSuffix(fn, ".mp3") + " [" + t.ID + "].mp3"
+				fn = strings.TrimSuffix(fn, ext) + " [" + t.ID + "]" + ext
 			}
 			ad.files[fn] = musicEntry{t: t, a: a}
 			tracks++
@@ -920,8 +960,15 @@ func newMusicFile(m *musicLib, t *dzTrack, a *dzAlbum) *musicFile {
 			duration = float64(t.Duration)
 		}
 	}
+	codec := "mp3"
+	if t.Format == "FLAC" {
+		codec, duration = "flac", float64(t.Duration)
+		if t.Duration > 0 {
+			rate = int(t.Size * 8 / int64(t.Duration) / 1000)
+		}
+	}
 	probe, _ := json.Marshal(map[string]any{
-		"container": "mp3", "codec_audio": "mp3", "channels": 2, "quality": strings.ReplaceAll(t.Format, "_", " "),
+		"container": codec, "codec_audio": codec, "channels": 2, "quality": strings.ReplaceAll(t.Format, "_", " "),
 		"release": a.Artist + " - " + t.Title, "info_hash": "dz:" + t.ID, "indexer": "Deezer",
 		"duration": duration, "bitrate": rate, "sample_rate": 44100, "tags": tags,
 	})
@@ -1179,11 +1226,11 @@ type dzStreamer struct {
 	retryAt time.Time
 }
 
-func newDzStreamer(arl string) *dzStreamer {
+func newDzStreamer(arl string, quality int) *dzStreamer {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.ResponseHeaderTimeout = 30 * time.Second
 	c := dz.New(arl)
-	c.SetQuality(dz.QualityHigh) // MP3 320 : la taille annoncée dans l'arborescence
+	c.SetQuality(quality) // celle de la taille annoncée dans l'arborescence
 	return &dzStreamer{arl: arl, hc: &http.Client{Transport: tr}, sess: c}
 }
 
@@ -1228,7 +1275,7 @@ func (s *dzStreamer) login(ctx context.Context) error {
 	}
 	s.logged, s.failed = true, nil
 	a := s.sess.Account()
-	log.Printf("musique : session Deezer ouverte (%s, MP3 320 : %v)", a.Offer, a.CanHQ)
+	log.Printf("musique : session Deezer ouverte (%s, MP3 320 : %v, FLAC : %v)", a.Offer, a.CanHQ, a.CanHiFi)
 	return nil
 }
 

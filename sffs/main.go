@@ -49,22 +49,26 @@ import (
 // ---------------------------------------------------------------- configuration
 
 type config struct {
-	dsn         string
-	base        string // http://127.0.0.1:28080
-	playbackCfg string // 1er segment base64 des URL /playback (config StreamFusion)
-	streamCfg   string // config Stremio chiffrée (gAAAA…) : liste des sources, pour savoir ce qui est en cache
-	mount       string
-	tmdb        []int64 // vide = tous les films
-	allowComm   *regexp.Regexp
-	armTTL      time.Duration
-	langs       []string // langues préférées, dans l'ordre (SFFS_LANGS, défaut fr)
-	alkoOnly    bool     // SFFS_ALKO_ONLY : seulement les titres des Alkodiques, plus les titres débloqués (gate.go)
-	perQuality  int      // releases gardées par qualité (SFFS_PER_QUALITY, défaut 5, 0 = pas de limite)
-	requireHD   bool     // SFFS_REQUIRE_PREFERRED_HD=1 : écarte les films sans version HD dans une langue préférée
-	allVersions bool     // SFFS_ALL_VERSIONS=1 : toutes les versions lisibles (ni quota, ni filtre de langue, de qualité ou d'encodage léger)
-	cachedOnly  bool     // SFFS_CACHED_ONLY=1 : seulement les versions vues en cache (StreamFusion ou sffs)
-	remux       bool     // SFFS_REMUX (défaut 1) : 0 = écarter les REMUX
-	light       bool     // SFFS_LIGHT (défaut 0) : 1 = garder les encodages légers (HDLight, 4KLight, mHD…)
+	dsn           string
+	base          string // http://127.0.0.1:28080
+	playbackCfg   string // 1er segment base64 des URL /playback (config StreamFusion)
+	streamCfg     string // config Stremio chiffrée (gAAAA…) : liste des sources, pour savoir ce qui est en cache
+	mount         string
+	tmdb          []int64 // vide = tous les films
+	allowComm     *regexp.Regexp
+	armTTL        time.Duration
+	langs         []string // langues préférées, dans l'ordre (SFFS_LANGS, défaut fr)
+	noMount       bool     // SFFS_NO_MOUNT : aucun volume, seulement le service HTTP local (httpfs.go)
+	strict        bool     // SFFS_STRICT_SOURCES : aucun torrent de StreamFusion, aucun déblocage par demande (gate.go)
+	alkoOnly      bool     // SFFS_ALKO_ONLY : seulement les titres des Alkodiques, plus les titres débloqués (gate.go)
+	perQuality    int      // releases gardées par qualité (SFFS_PER_QUALITY, défaut 5, 0 = pas de limite)
+	requireHD     bool     // SFFS_REQUIRE_PREFERRED_HD=1 : écarte les films sans version HD dans une langue préférée
+	candidates    bool     // chargement de tous les torrents d'un titre, validés ou non (validate.go)
+	maxPerQuality int      // avec allVersions : versions gardées par qualité, 0 = toutes (titres demandés, gate.go)
+	allVersions   bool     // SFFS_ALL_VERSIONS=1 : toutes les versions lisibles (ni quota, ni filtre de langue, de qualité ou d'encodage léger)
+	cachedOnly    bool     // SFFS_CACHED_ONLY=1 : seulement les versions vues en cache (StreamFusion ou sffs)
+	remux         bool     // SFFS_REMUX (défaut 1) : 0 = écarter les REMUX
+	light         bool     // SFFS_LIGHT (défaut 0) : 1 = garder les encodages légers (HDLight, 4KLight, mHD…)
 
 	series           bool          // SFFS_SERIES=1 : expose aussi les séries sous series/
 	seriesTmdb       []int64       // SFFS_SERIES_TMDB : séries limitées à ces IDs (vide = toutes)
@@ -132,7 +136,9 @@ func loadConfig() config {
 	c.light = os.Getenv("SFFS_LIGHT") == "1"
 
 	c.series = os.Getenv("SFFS_SERIES") == "1"
-	c.alkoOnly = os.Getenv("SFFS_ALKO_ONLY") == "1"
+	c.noMount = os.Getenv("SFFS_NO_MOUNT") == "1"
+	c.strict = os.Getenv("SFFS_STRICT_SOURCES") == "1"
+	c.alkoOnly = c.strict || os.Getenv("SFFS_ALKO_ONLY") == "1"
 	c.seriesTmdb = parseIDs("SFFS_SERIES_TMDB")
 	c.reload = 24 * time.Hour
 	if v := os.Getenv("SFFS_RELOAD"); v != "" {
@@ -192,6 +198,8 @@ type probeInfo struct {
 	Release     string   `json:"release"`
 	InfoHash    string   `json:"info_hash"`
 	Indexer     string   `json:"indexer,omitempty"`
+	Duration    float64  `json:"duration,omitempty"` // secondes (analyse de StreamFusion)
+	Bitrate     int      `json:"bitrate,omitempty"`  // kb/s
 }
 
 type version struct {
@@ -343,7 +351,7 @@ func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 				r := &mrows[i]
 				var pd parsedData
 				_ = json.Unmarshal([]byte(r.parsed), &pd)
-				if unplayable(r.raw, pd.Quality) || excludedByChoice(cfg, r.raw, pd.Quality) {
+				if unplayable(r.raw, pd.Quality) || excludedByChoice(gate.configFor(cfg, gateKey{tmdb: r.tmdb}, false), r.raw, pd.Quality) {
 					continue // CAM, TS, screener…
 				}
 				// Fichier réellement lu dans le torrent : taille et nom.
@@ -428,6 +436,23 @@ func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Releases Usenet (base tampon, usenet.go) : versions de plus, et titres inconnus de StreamFusion.
+	nzbs := usenet.movieRefs(ids)
+	// Réglages du film : sans filtre de source, de langue ni de qualité s'il a été demandé (gate.go).
+	cfgOf := func(tmdb int64) config {
+		return gate.configFor(cfg, gateKey{tmdb: tmdb}, len(alko[tmdb]) > 0 || len(nzbs[tmdb]) > 0)
+	}
+	if cfg.strict { // seulement les torrents validés chez AllDebrid (validate.go)
+		for _, m := range byID {
+			kept := m.versions[:0]
+			for _, v := range m.versions {
+				if valid.apply(v) {
+					kept = append(kept, v)
+				}
+			}
+			m.versions = kept
+		}
+	}
 	for tmdb, rs := range alko {
 		m := byID[tmdb]
 		if m == nil {
@@ -437,13 +462,11 @@ func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 			if sameFile(m.versions, r.size) {
 				continue
 			}
-			if v := alkoVersion(cfg, r, "movie"); v != nil {
+			if v := alkoVersion(cfgOf(tmdb), r, "movie"); v != nil {
 				m.versions = append(m.versions, v)
 			}
 		}
 	}
-	// Releases Usenet (base tampon, usenet.go) : versions de plus, et titres inconnus de StreamFusion.
-	nzbs := usenet.movieRefs(ids)
 	for tmdb, rs := range nzbs {
 		m := byID[tmdb]
 		if m == nil {
@@ -453,7 +476,7 @@ func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 			imdbs[tmdb] = map[string]int{}
 		}
 		for _, r := range rs {
-			if v := usenetVersion(cfg, r, 0, 0, estimatedFileSize(r.Size)); v != nil {
+			if v := usenetVersion(cfgOf(tmdb), r, 0, 0, estimatedFileSize(r.Size)); v != nil {
 				m.versions = append(m.versions, v)
 				if r.Title != "" {
 					titles[tmdb][fmt.Sprintf("%s\x00%d", r.Title, r.Year)]++
@@ -497,7 +520,7 @@ func loadMovies(ctx context.Context, cfg config) ([]*movie, error) {
 		}
 		before := len(m.versions)
 		all := append([]*version(nil), m.versions...)
-		m.versions = selectVersions(m.versions, cfg, year, cfg.perQuality)
+		m.versions = selectVersions(m.versions, cfgOf(tmdb), year, cfg.perQuality)
 		m.versions = mergeSameFile(m.versions)
 		attachAlkoSpares(all, m.versions)
 		if len(cfg.tmdb) > 0 && !cfg.partial {
@@ -675,6 +698,21 @@ func selectVersions(vs []*version, cfg config, year, perQuality int) []*version 
 			}
 			return a.seeders > b.seeders
 		})
+		if cfg.maxPerQuality > 0 {
+			count := map[string]int{}
+			var out []*version
+			for _, v := range kept {
+				// Alkodiques et Usenet ne comptent pas : ils restent tous proposés.
+				if !isAlko(v) && !isUsenet(v) {
+					if count[v.bucket] >= cfg.maxPerQuality {
+						continue
+					}
+					count[v.bucket]++
+				}
+				out = append(out, v)
+			}
+			return out
+		}
 		return kept
 	}
 	best := len(cfg.langs)
@@ -928,6 +966,8 @@ type resolver struct {
 	// alkoDown : fichiers des Alkodiques dont le lien a échoué à la lecture, mis de côté
 	// alkoDownTTL (une remplaçante est choisie à leur place, cache.go).
 	alkoDown map[string]time.Time
+	flights  sync.Map   // id de version -> chan struct{} (une demande de lien à la fois)
+	links    *linkGuard // plafonds de demandes de liens (linkguard.go)
 }
 
 type resolved struct {
@@ -935,7 +975,8 @@ type resolved struct {
 	at  time.Time
 }
 
-const resolveTTL = 2 * time.Hour
+// resolveTTL : durée de réutilisation d'un lien obtenu (un lien mort est redemandé avant, stream.go).
+const resolveTTL = 6 * time.Hour
 
 func newResolver(cfg config) *resolver {
 	return &resolver{
@@ -999,8 +1040,29 @@ func dataTransportWithUsenet() *http.Transport {
 	return t
 }
 
-// resolve renvoie l'URL directe du débrideur pour une version (cache 2 h).
+// resolve renvoie l'URL directe du débrideur pour une version. Les lectures simultanées d'un même
+// fichier (début et fin au lancement, plusieurs connexions) partagent une seule demande de lien.
 func (r *resolver) resolve(ctx context.Context, v *version, fresh bool) (string, error) {
+	asked := time.Now()
+	l, _ := r.flights.LoadOrStore(v.id, make(chan struct{}, 1))
+	flight := l.(chan struct{})
+	select {
+	case flight <- struct{}{}:
+		defer func() { <-flight }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	if fresh { // renouvelé par une autre connexion pendant l'attente : ce lien-là suffit
+		r.mu.Lock()
+		if hit, ok := r.cache[v.id]; ok && hit.at.After(asked) {
+			fresh = false
+		}
+		r.mu.Unlock()
+	}
+	return r.resolveOne(ctx, v, fresh)
+}
+
+func (r *resolver) resolveOne(ctx context.Context, v *version, fresh bool) (string, error) {
 	r.mu.Lock()
 	if hit, ok := r.cache[v.id]; ok && !fresh && time.Since(hit.at) < resolveTTL {
 		sub := v.sub
@@ -1057,13 +1119,19 @@ func (r *resolver) resolve(ctx context.Context, v *version, fresh bool) (string,
 	if sub != nil {
 		target = r.cfg.base + sub.path
 	}
-	t0 := time.Now()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	req.Header.Set("Range", "bytes=0-0")
-	resp, err := r.client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("streamfusion: %w", redactErr(err))
+	source := v.infoHash
+	if sub != nil {
+		source = sub.hash
 	}
+	if err := r.links.take(v.id, source); err != nil {
+		return "", err
+	}
+	linkOK := false
+	defer func() {
+		if linkOK || ctx.Err() == nil { // lecture abandonnée pendant la demande : ni succès ni refus
+			r.links.done(source, linkOK)
+		}
+	}()
 	// Fichier des Alkodiques qui ne répond pas comme prévu : mis de côté, une remplaçante
 	// (torrent en cache, release Usenet) est choisie au prochain contrôle (cache.go).
 	alkoFailed := func(reason string) {
@@ -1087,8 +1155,57 @@ func (r *resolver) resolve(ctx context.Context, v *version, fresh bool) (string,
 			log.Printf("Alkodiques indisponible : %s %q (%s), remplaçante cherchée", v.id, v.name, reason)
 		}
 	}
-	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	t0 := time.Now()
+	if key := allDebridKey(); key != "" && strings.HasPrefix(source, alkoPrefix) {
+		link, gone, err := r.unlockAlko(ctx, key, source)
+		if err != nil {
+			log.Printf("lien refusé : %s : %v", v.id, err)
+			if gone {
+				alkoFailed(err.Error())
+			}
+			return "", err
+		}
+		linkOK = true
+		log.Printf("resolve %s (alko direct) -> %s en %s", v.id, hostOf(link), time.Since(t0).Round(time.Millisecond))
+		stats.noteResolve(v.id, hostOf(link), time.Since(t0))
+		r.mu.Lock()
+		r.cache[v.id] = resolved{url: link, at: time.Now()}
+		r.mu.Unlock()
+		return link, nil
+	}
+	if key := allDebridKey(); key != "" && r.cfg.strict && sub == nil && !isAlko(v) {
+		f := valid.file(v)
+		if f == nil {
+			return "", errNotCached
+		}
+		link, gone, err := r.unlockLink(ctx, key, f.Link)
+		if err != nil {
+			log.Printf("lien refusé : %s : %v", v.id, err)
+			if gone {
+				valid.deny(v)
+				return "", errNotCached
+			}
+			return "", err
+		}
+		linkOK = true
+		log.Printf("resolve %s (torrent validé) -> %s en %s", v.id, hostOf(link), time.Since(t0).Round(time.Millisecond))
+		stats.noteResolve(v.id, hostOf(link), time.Since(t0))
+		r.mu.Lock()
+		r.cache[v.id] = resolved{url: link, at: time.Now()}
+		r.mu.Unlock()
+		return link, nil
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	req.Header.Set("Range", "bytes=0-0")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("streamfusion: %w", redactErr(err))
+	}
+	detail, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		log.Printf("lien refusé par StreamFusion : %s, statut %d : %s", v.id, resp.StatusCode, shortDetail(detail))
+	}
 	var final string
 	switch {
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
@@ -1107,11 +1224,12 @@ func (r *resolver) resolve(ctx context.Context, v *version, fresh bool) (string,
 		// StreamFusion sert lui-même le flux (proxy) : on lit par lui.
 		final = target
 	default:
-		if resp.StatusCode >= 400 && resp.StatusCode < 500 || resp.StatusCode == http.StatusServiceUnavailable {
+		if resp.StatusCode >= 400 { // 502 : AllDebrid a refusé le lien à StreamFusion
 			alkoFailed(fmt.Sprintf("statut %d", resp.StatusCode))
 		}
 		return "", fmt.Errorf("streamfusion: statut %d", resp.StatusCode)
 	}
+	linkOK = true
 	log.Printf("resolve %s (%s) -> %s en %s", v.id, v.infoHash[:8], hostOf(final), time.Since(t0).Round(time.Millisecond))
 	stats.noteResolve(v.id, hostOf(final), time.Since(t0))
 	r.mu.Lock()
@@ -1167,6 +1285,7 @@ type rootNode struct {
 	films, series *fs.Inode
 	movieDirs     map[int64]string // tmdb -> nom de dossier (gardé d'un rechargement à l'autre)
 	showDirs      map[int64]string
+	addedBy       map[string]int // fichiers ajoutés par source au titre en cours (applyPartial), nil sinon
 }
 
 var _ = (fs.NodeOnAdder)((*rootNode)(nil))
@@ -1251,8 +1370,9 @@ func (n *rootNode) applyPartial(ctx context.Context, movies []*movie, shows []*s
 	var details []titleChange // titres touchés, pour l'interface
 	defer func() { stats.noteTitleChanges(details) }()
 	note := func(kind, dir string, a, r int, state string) {
-		details = append(details, titleChange{Kind: kind, Dir: dir, Added: a, Removed: r, State: state})
+		details = append(details, titleChange{Kind: kind, Dir: dir, Added: a, Removed: r, State: state, AddedBy: n.addedBy})
 	}
+	defer func() { n.addedBy = nil }()
 	seen := map[int64]bool{}
 	for _, m := range movies {
 		seen[m.tmdb] = true
@@ -1260,6 +1380,7 @@ func (n *rootNode) applyPartial(ctx context.Context, movies []*movie, shows []*s
 		if !n.pinMovie(m, nil) {
 			continue
 		}
+		n.addedBy = map[string]int{}
 		a, r := n.syncFiles(ctx, n.films, m.dirName, m.versions, true)
 		added, removed = added+a, removed+r
 		if a+r > 0 {
@@ -1273,6 +1394,7 @@ func (n *rootNode) applyPartial(ctx context.Context, movies []*movie, shows []*s
 			removed += r
 			delete(n.movieDirs, id)
 			changed = append(changed, "films/"+name)
+			n.addedBy = nil
 			note("film", name, 0, r, "retiré")
 		}
 	}
@@ -1286,6 +1408,7 @@ func (n *rootNode) applyPartial(ctx context.Context, movies []*movie, shows []*s
 		if !n.pinShow(sh, nil) {
 			continue
 		}
+		n.addedBy = map[string]int{}
 		a, r := n.syncShow(ctx, sh, true)
 		added, removed = added+a, removed+r
 		if a+r > 0 {
@@ -1299,6 +1422,7 @@ func (n *rootNode) applyPartial(ctx context.Context, movies []*movie, shows []*s
 			removed += r
 			delete(n.showDirs, id)
 			changed = append(changed, "series/"+name)
+			n.addedBy = nil
 			note("série", name, 0, r, "retiré")
 		}
 	}
@@ -1398,6 +1522,10 @@ func (n *rootNode) syncFiles(ctx context.Context, parent *fs.Inode, name string,
 			dir.NotifyEntry(v.name)
 		}
 		added++
+		if n.addedBy != nil {
+			src, _ := sourceOfID(v.id)
+			n.addedBy[src]++
+		}
 	}
 	return added, n.prune(dir, want, notify)
 }
@@ -1517,7 +1645,11 @@ func (f *fileNode) Getxattr(ctx context.Context, attr string, dest []byte) (uint
 			go f.st.silo.identifyClient(f.v.id, f.v, f.Path(nil), time.Now())
 			f.st.arm(f.v.id)
 			// En-tête (taille réelle) puis fin du fichier : l'analyse qui suit les trouve en mémoire.
-			f.learnSize(ctx, true)
+			// Sans montage, un fichier de taille connue attend la première lecture réelle
+			// (httpfs.go) : armer sans lire ne demande alors aucun lien.
+			if !f.st.cfg.noMount || !f.v.sizeExact {
+				f.learnSize(ctx, true)
+			}
 		}
 		f.st.arm(f.v.id)
 		val = []byte("1")
@@ -1606,6 +1738,9 @@ func (f *fileNode) remote(ctx context.Context, ref bool) *remoteFile {
 }
 
 func callerPID(ctx context.Context) int {
+	if ctx.Value(httpCallerKey{}) != nil {
+		return 0
+	}
 	if caller, ok := fuse.FromContext(ctx); ok {
 		return int(caller.Pid)
 	}
@@ -1613,6 +1748,9 @@ func callerPID(ctx context.Context) int {
 }
 
 func callerComm(ctx context.Context) string {
+	if c, ok := ctx.Value(httpCallerKey{}).(string); ok {
+		return c // service HTTP local (httpfs.go)
+	}
 	caller, ok := fuse.FromContext(ctx)
 	if !ok {
 		return "?"
@@ -1749,11 +1887,13 @@ func main() {
 	}
 	loadKnown(knownPath)
 	dataDir := filepath.Dir(knownPath)
+	gate.strict = cfg.strict
 	configureGate(cfg.alkoOnly, envOr("SFFS_UNLOCK_FILE", filepath.Join(dataDir, "unlocked.json")))
 	if _, musicOn := loadMusicConf(dataDir); cfg.alkoOnly || musicOn {
 		startUnlockSocket(os.Getenv("SFFS_API_SOCKET"))
 	}
 	configureCommunity()
+	configureValidation(cfg, dataDir)
 	configureUsenet(cfg, dataDir)
 	configureRequests(envOr("SFFS_REQUESTS_FILE", filepath.Join(dataDir, "requests.json")))
 
@@ -1793,9 +1933,11 @@ func main() {
 		data:  &http.Client{Transport: dataTransportWithUsenet()},
 		armed: map[string]time.Time{},
 	}
+	st.res.links = newLinkGuard(st.isArmed, filepath.Join(dataDir, "links.json"))
 	st.files = newStreamFiles(loadStreamTuning(), st.data)
 	root := &rootNode{st: st, movies: movies, shows: shows}
 	catalogRoot = root
+	go valid.loop()
 	silo := newSiloNotifier(wc)
 	st.silo = silo
 	if cfg.reload > 0 {
@@ -1809,6 +1951,30 @@ func main() {
 	// mémoire libérée plutôt que la garder réservée jusqu'au prochain rechargement.
 	debug.FreeOSMemory()
 	sec := time.Minute
+	serveHTTP := func() {
+		if addr := os.Getenv("SFFS_HTTP"); addr != "" {
+			if err := startHTTPFS(addr, filepath.Join(dataDir, "http-key"), st, root.EmbeddedInode()); err != nil {
+				log.Fatalf("service HTTP local : %v", err)
+			}
+		}
+	}
+	if cfg.noMount {
+		if os.Getenv("SFFS_HTTP") == "" {
+			log.Fatal("SFFS_NO_MOUNT=1 demande SFFS_HTTP")
+		}
+		fs.NewNodeFS(root, &fs.Options{EntryTimeout: &sec, AttrTimeout: &sec}) // même arborescence, sans noyau
+		startMusic(ctx, root.EmbeddedInode(), st, silo, dataDir)
+		serveHTTP()
+		stats.setPhase("service HTTP local")
+		ui.setState(st, root)
+		go silo.libraryLoop(cfg.series)
+		go silo.healLoop(5 * time.Minute)
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+		<-sig
+		log.Printf("arrêt")
+		return
+	}
 	server, err := fs.Mount(cfg.mount, root, &fs.Options{
 		MountOptions: fuse.MountOptions{
 			FsName:       "sffs",
@@ -1834,6 +2000,7 @@ func main() {
 	}
 	log.Printf("monté sur %s", cfg.mount)
 	startMusic(ctx, root.EmbeddedInode(), st, silo, dataDir)
+	serveHTTP()
 	stats.setPhase("monté")
 	ui.setState(st, root)
 	go silo.libraryLoop(cfg.series)

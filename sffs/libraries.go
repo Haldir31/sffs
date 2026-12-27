@@ -212,7 +212,7 @@ func (s *siloNotifier) healLoop(every time.Duration) {
 				if !roots[p] {
 					continue
 				}
-				if _, err := os.Stat(p); err != nil {
+				if _, err := os.Stat(p); err != nil && os.Getenv("SFFS_NO_MOUNT") != "1" {
 					continue // pas encore lisible côté sffs : prochain passage
 				}
 				if err := s.api(ctx, http.MethodPost, "/api/v2/scan", map[string]string{"path": p}, nil); err != nil {

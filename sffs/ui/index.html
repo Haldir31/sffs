@@ -177,16 +177,21 @@
             <option value="film">Films</option>
             <option value="série">Séries</option>
           </select>
+          <select id="chg-source" aria-label="Source des fichiers ajoutés">
+            <option value="">Toutes les sources</option>
+            <option value="alko">Ajouts Alkodiques</option>
+            <option value="usenet">Ajouts Usenet</option>
+          </select>
           <select id="chg-period" aria-label="Période">
             <option value="1">24 heures</option>
             <option value="7" selected>7 jours</option>
             <option value="30">30 jours</option>
           </select>
         </div>
-        <p class="muted small">Titres ajoutés, complétés ou retirés par la surveillance de StreamFusion (toutes les minutes). Le rechargement complet quotidien n'y figure pas.</p>
+        <p class="muted small">Titres ajoutés, complétés ou retirés par la surveillance de StreamFusion (toutes les minutes). Le rechargement complet quotidien n'y figure pas. La source n'est connue que pour les ajouts postérieurs au 26 décembre 2026.</p>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Heure</th><th>Titre</th><th>Type</th><th>Changement</th><th class="num">Fichiers ajoutés</th><th class="num">Retirés</th></tr></thead>
+            <thead><tr><th>Heure</th><th>Titre</th><th>Type</th><th>Changement</th><th>Source</th><th class="num">Fichiers ajoutés</th><th class="num">Retirés</th></tr></thead>
             <tbody id="changes"></tbody>
           </table>
         </div>
