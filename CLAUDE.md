@@ -29,8 +29,8 @@ les lit. Les octets ne sont lus chez AllDebrid qu'au moment d'une lecture.
 
 `silo/patches/0001…0010` sur `silo/BASE_COMMIT` (Silo officiel), appliqués par
 `build-images.sh silo` (clone → checkout BASE → `git am` → image `localhost/silo-sffs`).
-Actifs seulement sous `SILO_SF_ROOT` ; le reste se comporte comme Silo officiel (sauf 0009, correctif de
-performance du scan des séries, valable pour toutes les bibliothèques).
+Actifs seulement sous `SILO_SF_ROOT` ; le reste se comporte comme Silo officiel (sauf la musique, la filmographie,
+les autres serveurs et le correctif de performance du scan des séries).
 Pour modifier le fork : appliquer les patchs dans un clone, committer (titres « sffs : … », un
 comportement par patch), puis `git format-patch BASE..HEAD` vers `silo/patches/` et renommer les
 fichiers sans accents (`NNNN-nom-court.patch`, seul l'ordre compte). Ne jamais proposer ces patchs à l'amont.

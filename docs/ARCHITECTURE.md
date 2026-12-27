@@ -180,7 +180,7 @@ Comportements des premiers patchs, regroupés dans 0001 :
 - Un fichier sffs inchangé (taille et date) n'est plus réécrit à chaque scan : l'absence de durée, connue seulement après la première lecture, le faisait marquer « analyse à réparer » à chaque passage, alors qu'il ne peut pas être analysé au scan. Le scan nocturne de Silo ne retraite plus les millions de versions
 - La tâche « HDR10+ backfill » ne lit plus la première image d'un fichier sffs (refusée faute d'armement : 335 000 échecs, et autant d'ouvertures, chaque jour) : l'état HDR10+ vient de `user.sf.probe`
 
-Les patchs ne changent rien hors de `SILO_SF_ROOT` : les autres bibliothèques se comportent comme dans Silo officiel. Exceptions : la bibliothèque musicale, la filmographie, les autres serveurs, et le correctif de performance de la file des séries, qui s'appliquent à toutes les bibliothèques de séries.
+Les patchs ne changent rien hors de `SILO_SF_ROOT` : les autres bibliothèques se comportent comme dans Silo officiel. Exceptions : la bibliothèque musicale, la filmographie, les autres serveurs, et le correctif de performance de la file des séries, qui s'applique à toutes les bibliothèques de séries.
 
 Silo trouve les fichiers sffs sous `SILO_SF_ROOT` : `/mnt/sffs` avec SSDV2 (mêmes chemins que l'hôte), `/mnt/sf` avec Compose et Podman.
 

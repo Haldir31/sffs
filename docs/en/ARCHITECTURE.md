@@ -126,19 +126,32 @@ The playback service is fixed to AllDebrid (`"service":"AD"` in `playbackURL`, `
 
 | Patch | Purpose |
 |---|---|
-| 0001 | Recognise sffs files (`internal/sfvirtual`): characteristics read from `user.sf.probe`, arming before playback |
-| 0002 | No probe repair and no "copy-safety" scan on sffs files (they would be downloaded) |
-| 0003 | Probe repair only for an armed file, i.e. when it is being played |
-| 0004 | Jellyfin compatibility: the version requested in PlaybackInfo is armed (Apple TV, Infuse…) |
-| 0005 | An uncached version falls back to another version of the same title |
-| 0006 | Analyse the source actually served (`user.sf.served`) when sffs substituted a version; after a failure, no new attempt for one hour |
-| 0007 | Estimated bitrate (size and runtime) for the lower version offered in a 4K title's quality menu: without it the Silo Apple TV app rejected the answer (`keyNotFound: bitrateKbps`); the entry is left out when no estimate is possible |
-| 0008 | A sffs version that is not cached is refused with the `source_not_cached` reason and a French message ("not available at AllDebrid right now") instead of `source_unreadable` ("empty or damaged file"); falling back to another version is unchanged |
-| 0009 | During a scan, a series root is queued for matching only at its first file (instead of once per file, each call re-reading every file of the series); the queue sync at the end of the scan does the rest. Needed with `SFFS_ALL_VERSIONS` (series with tens of thousands of versions) |
-| 0010 | An unchanged sffs file (size and date) is no longer rewritten on every scan: its missing duration, only known after first playback, marked it "probe repair" on every pass although it cannot be probed during a scan. Silo's nightly scan no longer reprocesses millions of versions |
-| 0011 | The "HDR10+ backfill" task no longer reads the first frame of an sffs file (refused without arming: 335,000 failures, and as many opens, every day): the HDR10+ status comes from `user.sf.probe` |
+| 0001 | sffs + music build: former patches 0001 to 0025 (details below), reading without a FUSE volume (sffs tree over local HTTP), Deezer music, and the music library from the "music" branch of [javexed/silo-server](https://github.com/javexed/silo-server) |
+| 0002 | The "HDR10+ backfill" task recognises sffs files read without a volume |
+| 0003 | App access rules and regenerated API contracts |
+| 0004 | `can_add` exemption for the Deezer tab |
+| 0005 | Music covers read without a volume |
+| 0006 | Artist page: the full Deezer discography |
+| 0007 | A person's full filmography (missing titles can be requested) and seasons without files |
+| 0008 | Filmography display test |
+| 0009 | Search on other Silo servers, linked by code and private to each account; access tokens encrypted in the database (`sffs_linked_servers`) |
+| 0010 | Title page: "Other servers" button listing their versions |
 
-The patches change nothing outside `SILO_SF_ROOT`: other libraries behave as in official Silo. Exception: 0009, a performance fix that applies to every series library.
+Behaviours of the first patches, now grouped in 0001:
+
+- Recognise sffs files (`internal/sfvirtual`): characteristics read from `user.sf.probe`, arming before playback
+- No probe repair and no "copy-safety" scan on sffs files (they would be downloaded)
+- Probe repair only for an armed file, i.e. when it is being played
+- Jellyfin compatibility: the version requested in PlaybackInfo is armed (Apple TV, Infuse…)
+- An uncached version falls back to another version of the same title
+- Analyse the source actually served (`user.sf.served`) when sffs substituted a version; after a failure, no new attempt for one hour
+- Estimated bitrate (size and runtime) for the lower version offered in a 4K title's quality menu: without it the Silo Apple TV app rejected the answer (`keyNotFound: bitrateKbps`); the entry is left out when no estimate is possible
+- A sffs version that is not cached is refused with the `source_not_cached` reason and a French message ("not available at AllDebrid right now") instead of `source_unreadable` ("empty or damaged file"); falling back to another version is unchanged
+- During a scan, a series root is queued for matching only at its first file (instead of once per file, each call re-reading every file of the series); the queue sync at the end of the scan does the rest. Needed with `SFFS_ALL_VERSIONS` (series with tens of thousands of versions)
+- An unchanged sffs file (size and date) is no longer rewritten on every scan: its missing duration, only known after first playback, marked it "probe repair" on every pass although it cannot be probed during a scan. Silo's nightly scan no longer reprocesses millions of versions
+- The "HDR10+ backfill" task no longer reads the first frame of an sffs file (refused without arming: 335,000 failures, and as many opens, every day): the HDR10+ status comes from `user.sf.probe`
+
+The patches change nothing outside `SILO_SF_ROOT`: other libraries behave as in official Silo. Exceptions: the music library, the filmography, the other servers, and the series queue performance fix, which applies to every series library.
 
 Silo finds the sffs files under `SILO_SF_ROOT`: `/mnt/sffs` with SSDV2 (same paths as the host), `/mnt/sf`
 with Compose and Podman.
