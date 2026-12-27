@@ -1,0 +1,27 @@
+From a2f166b54b3356f7e68ed842d88ed706d48c3d28 Mon Sep 17 00:00:00 2001
+From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 20:37:11 +0100
+Subject: [PATCH 02/10] =?UTF-8?q?sffs=20:=20la=20t=C3=A2che=20HDR10+=20voi?=
+ =?UTF-8?q?t=20les=20fichiers=20virtuels?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjzAJfx5shjnHeiyrkWj
+---
+ internal/scanner/hdr10plus_backfill.go | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/internal/scanner/hdr10plus_backfill.go b/internal/scanner/hdr10plus_backfill.go
+index d7ac7f696e06a9d444187dcc7e230972775e515f..0b95215f851fc901bd0a6355b64bee6f05f522a8 100644
+--- a/internal/scanner/hdr10plus_backfill.go
++++ b/internal/scanner/hdr10plus_backfill.go
+@@ -7,7 +7,6 @@ import (
+ 	"fmt"
+ 	"io/fs"
+ 	"log/slog"
+-	"os"
+ 	"sync"
+ 	"time"
+ 

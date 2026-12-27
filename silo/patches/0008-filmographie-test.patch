@@ -1,0 +1,62 @@
+From 01e6a1d50bb92e147072679cb4fd346b8e7c9d39 Mon Sep 17 00:00:00 2001
+From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 20:37:11 +0100
+Subject: [PATCH 08/10] sffs : test d'affichage de la filmographie
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjzAJfx5shjnHeiyrkWj
+---
+ web/src/pages/sffs/SffsFilmography.test.tsx | 44 +++++++++++++++++++++
+ 1 file changed, 44 insertions(+)
+ create mode 100644 web/src/pages/sffs/SffsFilmography.test.tsx
+
+diff --git a/web/src/pages/sffs/SffsFilmography.test.tsx b/web/src/pages/sffs/SffsFilmography.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..6cc16e7190a9d7e7076e1065ac7ab9c0fdcd5edc
+--- /dev/null
++++ b/web/src/pages/sffs/SffsFilmography.test.tsx
+@@ -0,0 +1,44 @@
++import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
++import { render, screen } from "@testing-library/react";
++import { MemoryRouter } from "react-router";
++import { describe, expect, it, vi } from "vitest";
++import type { SffsFilmographyCredit } from "@/api/v2/requests";
++import SffsFilmography from "./SffsFilmography";
++
++vi.mock("@/hooks/useWatchlistTitleToggle", () => ({
++  useWatchlistTitleToggle: () => ({ enabled: false, toggle: vi.fn(), isPending: () => false }),
++}));
++
++function credit(id: number, title: string, available: boolean): SffsFilmographyCredit {
++  return {
++    category: "acting",
++    role: "Arthur",
++    prominence: 0,
++    media: {
++      media_type: "movie",
++      tmdb_id: id,
++      title,
++      year: 2017,
++      availability: available ? "available" : "missing",
++      library_content_id: available ? `movie-tmdb-${id}` : undefined,
++      request: { requestable: !available },
++    } as SffsFilmographyCredit["media"],
++  };
++}
++
++describe("SffsFilmography", () => {
++  it("ouvre la bibliothèque pour un titre présent, la fiche à demander sinon", () => {
++    render(
++      <QueryClientProvider client={new QueryClient()}>
++        <MemoryRouter>
++          <SffsFilmography credits={[credit(1, "Présent", true), credit(2, "Absent", false)]} />
++        </MemoryRouter>
++      </QueryClientProvider>,
++    );
++    expect(screen.getByRole("tab", { name: "Interprétation (2)" })).toBeTruthy();
++    const present = screen.getByRole("link", { name: /Présent.*Dans votre bibliothèque/ });
++    expect(present.getAttribute("href")).toBe("/item/movie-tmdb-1");
++    const absent = screen.getByRole("link", { name: /Absent.*Demander/ });
++    expect(absent.getAttribute("href")).toContain("2");
++  });
++});

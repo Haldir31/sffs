@@ -1,0 +1,25 @@
+From 1bbd41f518b4384a0040cdb6bd6ad6c24ea75aa5 Mon Sep 17 00:00:00 2001
+From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 20:37:11 +0100
+Subject: [PATCH 04/10] sffs : exemption can_add de l'onglet Deezer
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjzAJfx5shjnHeiyrkWj
+---
+ internal/apiv2/origin_decisions.go | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/internal/apiv2/origin_decisions.go b/internal/apiv2/origin_decisions.go
+index 1cc443ea31299d34d51f36eb95ac6bda57f869c6..15f3d7b1180e612c073e2de6404b3006b3dad0a1 100644
+--- a/internal/apiv2/origin_decisions.go
++++ b/internal/apiv2/origin_decisions.go
+@@ -634,6 +634,9 @@ var downloadOperations = []string{"createDownloads", "listDownloads", "createDir
+ // (Operation.CapabilityFor); a member deeper in a response by its handler
+ // (memberPermitted).
+ var capabilityMembers = map[string]capabilityMember{
++	"searchSffsDeezer can_add":                             {exempt: "whether sffs is configured to add to its music library; adding is an administrator operation"},
++	"getSffsDeezerAlbum can_add":                           {exempt: "whether sffs is configured to add to its music library; adding is an administrator operation"},
++	"getSffsDeezerArtist can_add":                          {exempt: "whether sffs is configured to add to its music library; adding is an administrator operation"},
+ 	"getAccountPasswordCapability allowed":                 {governs: []string{"changePassword"}},
+ 	"getAccountPasswordCapability add_password":            {governs: []string{"addAccountPassword"}},
+ 	"getApplePushRegistrationCapabilities allowed":         {governs: []string{"registerApplePushDevice", "resetApplePushInstallation"}},

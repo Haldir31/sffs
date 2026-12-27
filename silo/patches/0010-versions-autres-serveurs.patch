@@ -1,0 +1,1282 @@
+From d7d125f4e4660000ecac81c4f860d6c0c6aa4366 Mon Sep 17 00:00:00 2001
+From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 20:37:11 +0100
+Subject: [PATCH 10/10] sffs : versions des autres serveurs sur la fiche d'un
+ titre
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Un bouton « Autres serveurs » liste les serveurs reliés qui ont le film ou
+la série, avec leurs versions, et ouvre la fiche là-bas. Rapprochement par
+identifiant TMDB seulement.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjzAJfx5shjnHeiyrkWj
+---
+ contracts/api/v2/openapi.json                 | 319 ++++++++++++++++++
+ internal/api/testdata/media_routes.txt        |   2 +
+ internal/apiv2/sffs_linked_servers.go         |  62 ++++
+ internal/linkedservers/copies.go              | 136 ++++++++
+ internal/linkedservers/search.go              |  67 ++--
+ internal/linkedservers/service_test.go        |  41 +++
+ web/src/api/v2/operations.ts                  |   1 +
+ web/src/api/v2/schema.ts                      | 186 ++++++++++
+ web/src/api/v2/sffsLinkedServers.ts           |  14 +
+ web/src/hooks/queries/sffsLinkedServers.ts    |  17 +
+ .../pages/ItemDetail/components/ActionBar.tsx |   6 +-
+ .../components/MediaUserActionBar.tsx         |   6 +
+ .../pages/sffs/OtherServersDropdown.test.tsx  |  34 ++
+ web/src/pages/sffs/OtherServersDropdown.tsx   |  76 +++++
+ 14 files changed, 937 insertions(+), 30 deletions(-)
+ create mode 100644 internal/linkedservers/copies.go
+ create mode 100644 web/src/pages/sffs/OtherServersDropdown.test.tsx
+ create mode 100644 web/src/pages/sffs/OtherServersDropdown.tsx
+
+diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
+index fcb4864433e8ffde4a15313ffba06e5885e399f6..24e8c9b8b290cc4005042f1226b2ca0997a6d867 100644
+--- a/contracts/api/v2/openapi.json
++++ b/contracts/api/v2/openapi.json
+@@ -76335,6 +76335,22 @@
+         ],
+         "type": "object"
+       },
++      "SffsServerCopiesOutputBody": {
++        "additionalProperties": false,
++        "properties": {
++          "items": {
++            "description": "One per linked server. Empty, never null",
++            "items": {
++              "$ref": "#/components/schemas/SffsServerTitleCopy"
++            },
++            "type": "array"
++          }
++        },
++        "required": [
++          "items"
++        ],
++        "type": "object"
++      },
+       "SffsServerCopy": {
+         "additionalProperties": false,
+         "properties": {
+@@ -76490,6 +76506,116 @@
+         ],
+         "type": "object"
+       },
++      "SffsServerTitleCopy": {
++        "additionalProperties": false,
++        "properties": {
++          "id": {
++            "description": "Opaque identifier",
++            "examples": [
++              "3f2a9d5e-6b1c-4c7e-9a0d-2f4b8c1e7a35"
++            ],
++            "minLength": 1,
++            "type": "string"
++          },
++          "name": {
++            "examples": [
++              "Silo d'un ami"
++            ],
++            "type": "string"
++          },
++          "status": {
++            "enum": [
++              "ok",
++              "needs_login",
++              "unreachable"
++            ],
++            "examples": [
++              "ok"
++            ],
++            "type": "string"
++          },
++          "url": {
++            "description": "The title's page on that server; absent when it does not have it",
++            "format": "uri",
++            "type": "string"
++          },
++          "versions": {
++            "description": "Empty for a series. Never null",
++            "items": {
++              "$ref": "#/components/schemas/SffsServerVersion"
++            },
++            "type": "array"
++          }
++        },
++        "required": [
++          "versions",
++          "id",
++          "name",
++          "status"
++        ],
++        "type": "object"
++      },
++      "SffsServerVersion": {
++        "additionalProperties": false,
++        "properties": {
++          "audio_codec": {
++            "examples": [
++              "truehd"
++            ],
++            "type": "string"
++          },
++          "channels": {
++            "examples": [
++              8
++            ],
++            "format": "int64",
++            "type": "integer"
++          },
++          "dynamic_range": {
++            "description": "Display text; absent for SDR or when unknown",
++            "examples": [
++              "Dolby Vision"
++            ],
++            "type": "string"
++          },
++          "file_size": {
++            "description": "Bytes",
++            "examples": [
++              76525579796
++            ],
++            "format": "int64",
++            "type": "integer"
++          },
++          "languages": {
++            "description": "Audio languages as that server names them, normally BCP 47. Empty, never null",
++            "examples": [
++              [
++                "fr"
++              ]
++            ],
++            "items": {
++              "type": "string"
++            },
++            "type": "array"
++          },
++          "resolution": {
++            "examples": [
++              "2160p"
++            ],
++            "type": "string"
++          },
++          "video_codec": {
++            "examples": [
++              "hevc"
++            ],
++            "type": "string"
++          }
++        },
++        "required": [
++          "languages"
++        ],
++        "type": "object"
++      },
+       "SffsSoundtrack": {
+         "additionalProperties": false,
+         "properties": {
+@@ -318328,6 +318454,199 @@
+         "x-silo-service-backed": true
+       }
+     },
++    "/api/v2/sffs/linked-servers/titles/{type}/{tmdb_id}": {
++      "get": {
++        "operationId": "listSffsLinkedServerCopies",
++        "parameters": [
++          {
++            "description": "The household profile acting for this request; it must belong to the authenticated account.",
++            "in": "header",
++            "name": "X-Profile-Id",
++            "required": true,
++            "schema": {
++              "examples": [
++                "1"
++              ],
++              "type": "string"
++            }
++          },
++          {
++            "description": "Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked",
++            "in": "header",
++            "name": "X-Profile-Token",
++            "schema": {
++              "examples": [
++                "pvt_5f3a9c1e7b2d4e8fa0c6"
++              ],
++              "type": "string"
++            }
++          },
++          {
++            "in": "path",
++            "name": "type",
++            "required": true,
++            "schema": {
++              "enum": [
++                "movie",
++                "series"
++              ],
++              "examples": [
++                "movie"
++              ],
++              "type": "string"
++            }
++          },
++          {
++            "description": "TMDB identifier (external, not a Silo ID)",
++            "in": "path",
++            "name": "tmdb_id",
++            "required": true,
++            "schema": {
++              "description": "TMDB identifier (external, not a Silo ID)",
++              "examples": [
++                438631
++              ],
++              "format": "int64",
++              "minimum": 1,
++              "type": "integer"
++            }
++          },
++          {
++            "description": "Name to search when a server files the title under another identifier; a match still needs the TMDB identifier",
++            "explode": false,
++            "in": "query",
++            "name": "title",
++            "schema": {
++              "description": "Name to search when a server files the title under another identifier; a match still needs the TMDB identifier",
++              "examples": [
++                "Dune"
++              ],
++              "maxLength": 200,
++              "type": "string"
++            }
++          }
++        ],
++        "responses": {
++          "200": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/SffsServerCopiesOutputBody"
++                }
++              }
++            },
++            "description": "OK"
++          },
++          "400": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Bad Request"
++          },
++          "401": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Unauthorized"
++          },
++          "403": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Forbidden"
++          },
++          "404": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Not Found"
++          },
++          "406": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Not Acceptable"
++          },
++          "422": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Unprocessable Entity"
++          },
++          "429": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Too Many Requests"
++          },
++          "500": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Internal Server Error"
++          },
++          "503": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Service Unavailable"
++          }
++        },
++        "security": [
++          {
++            "bearerAuth": []
++          }
++        ],
++        "summary": "Ask every linked server for its copy of one title.",
++        "tags": [
++          "requests"
++        ],
++        "x-silo-class": "profile_scoped",
++        "x-silo-origin-decisions": {
++          "granted_app": {
++            "verdict": "refused",
++            "reason": "refused by decision: reads the person's links to external accounts"
++          }
++        },
++        "x-silo-service-backed": true
++      }
++    },
+     "/api/v2/sffs/linked-servers/{id}": {
+       "delete": {
+         "operationId": "deleteSffsLinkedServer",
+diff --git a/internal/api/testdata/media_routes.txt b/internal/api/testdata/media_routes.txt
+index 02518da030e86d3a7e9758050effd94bc51af14d..7341d52f94bb52d0b178b8ad98ce1400ee25ce52 100644
+--- a/internal/api/testdata/media_routes.txt
++++ b/internal/api/testdata/media_routes.txt
+@@ -1285,6 +1285,7 @@ GET /api/v2/sffs/linked-servers	non-media
+ POST /api/v2/sffs/linked-servers/pairings	non-media
+ POST /api/v2/sffs/linked-servers/pairings/{id}/poll	non-media
+ GET /api/v2/sffs/linked-servers/search	non-media
++GET /api/v2/sffs/linked-servers/titles/{type}/{tmdb_id}	non-media
+ DELETE /api/v2/sffs/linked-servers/{id}	non-media
+ PATCH /api/v2/sffs/linked-servers/{id}	non-media
+ GET /api/v2/sffs/linked-servers/{id}/profiles	non-media
+@@ -2718,6 +2719,7 @@ GET /api/v2/sffs/linked-servers	non-media
+ POST /api/v2/sffs/linked-servers/pairings	non-media
+ POST /api/v2/sffs/linked-servers/pairings/{id}/poll	non-media
+ GET /api/v2/sffs/linked-servers/search	non-media
++GET /api/v2/sffs/linked-servers/titles/{type}/{tmdb_id}	non-media
+ DELETE /api/v2/sffs/linked-servers/{id}	non-media
+ PATCH /api/v2/sffs/linked-servers/{id}	non-media
+ GET /api/v2/sffs/linked-servers/{id}/profiles	non-media
+diff --git a/internal/apiv2/sffs_linked_servers.go b/internal/apiv2/sffs_linked_servers.go
+index f1116a9fc640c76c3455b46588d29f54e3b1094e..ba281566db9d5ec64e7f49adaf93cb5b36b989c0 100644
+--- a/internal/apiv2/sffs_linked_servers.go
++++ b/internal/apiv2/sffs_linked_servers.go
+@@ -7,6 +7,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"net/http"
++	"strconv"
+ 
+ 	"github.com/Silo-Server/silo-server/internal/linkedservers"
+ )
+@@ -21,6 +22,39 @@ type SffsLinkedServerService interface {
+ 	Update(ctx context.Context, userID int, profileID, id, name, remoteProfileID string) (linkedservers.Server, error)
+ 	Remove(ctx context.Context, userID int, profileID, id string) error
+ 	Search(ctx context.Context, userID int, profileID, query, scope string) (linkedservers.Results, error)
++	Copies(ctx context.Context, userID int, profileID, kind, tmdbID, title string) ([]linkedservers.ServerCopy, error)
++}
++
++// SffsServerCopiesInput names a title by its TMDB identifier.
++type SffsServerCopiesInput struct {
++	Type   string `path:"type" enum:"movie,series" example:"movie"`
++	TMDBID int    `path:"tmdb_id" minimum:"1" doc:"TMDB identifier (external, not a Silo ID)" example:"438631"`
++	Title  string `query:"title" maxLength:"200" doc:"Name to search when a server files the title under another identifier; a match still needs the TMDB identifier" example:"Dune"`
++}
++
++// SffsServerVersion is one file of a title on another server.
++type SffsServerVersion struct {
++	Resolution   string   `json:"resolution,omitempty" example:"2160p"`
++	DynamicRange string   `json:"dynamic_range,omitempty" doc:"Display text; absent for SDR or when unknown" example:"Dolby Vision"`
++	VideoCodec   string   `json:"video_codec,omitempty" example:"hevc"`
++	AudioCodec   string   `json:"audio_codec,omitempty" example:"truehd"`
++	Channels     int      `json:"channels,omitempty" example:"8"`
++	Languages    []string `json:"languages" doc:"Audio languages as that server names them, normally BCP 47. Empty, never null" example:"[\"fr\"]"`
++	FileSize     int64    `json:"file_size,omitempty" doc:"Bytes" example:"76525579796"`
++}
++
++// SffsServerTitleCopy is one server's answer for a title.
++type SffsServerTitleCopy struct {
++	SffsServerSearchStatus
++	URL      string              `json:"url,omitempty" format:"uri" doc:"The title's page on that server; absent when it does not have it"`
++	Versions []SffsServerVersion `json:"versions" doc:"Empty for a series. Never null"`
++}
++
++// SffsServerCopiesOutput is the listSffsLinkedServerCopies response.
++type SffsServerCopiesOutput struct {
++	Body struct {
++		Items []SffsServerTitleCopy `json:"items" doc:"One per linked server. Empty, never null"`
++	}
+ }
+ 
+ // SffsLinkedServer is one linked server; its credentials are never returned.
+@@ -162,6 +196,7 @@ func registerSffsLinkedServers(reg *Registry) {
+ 	}
+ 	Register(reg, read(base, "listSffsLinkedServers", "List the account's linked Silo servers."), reg.listSffsLinkedServers)
+ 	Register(reg, read(base+"/search", "searchSffsLinkedServers", "Search every linked server at once.", http.StatusForbidden), reg.searchSffsLinkedServers)
++	Register(reg, read(base+"/titles/{type}/{tmdb_id}", "listSffsLinkedServerCopies", "Ask every linked server for its copy of one title."), reg.listSffsLinkedServerCopies)
+ 	Register(reg, read(base+"/{id}/profiles", "listSffsLinkedServerProfiles", "List the profiles usable on a linked server.",
+ 		http.StatusForbidden, http.StatusNotFound, http.StatusConflict), reg.listSffsLinkedServerProfiles)
+ 	start := write(http.MethodPost, base+"/pairings", "startSffsServerPairing", "Ask another Silo server for a sign-in code.",
+@@ -333,3 +368,30 @@ func (reg *Registry) searchSffsLinkedServers(ctx context.Context, in *SffsServer
+ 	}
+ 	return out, nil
+ }
++
++func (reg *Registry) listSffsLinkedServerCopies(ctx context.Context, in *SffsServerCopiesInput) (*SffsServerCopiesOutput, error) {
++	svc, userID, profileID, p := reg.sffsLinkedServers(ctx)
++	if p != nil {
++		return nil, p
++	}
++	out := &SffsServerCopiesOutput{}
++	out.Body.Items = []SffsServerTitleCopy{}
++	copies, err := svc.Copies(ctx, userID, profileID, in.Type, strconv.Itoa(in.TMDBID), in.Title)
++	if errors.Is(err, linkedservers.ErrProfileRefused) {
++		return out, nil
++	}
++	if err != nil {
++		return nil, sffsLinkedServerProblem(err)
++	}
++	for _, c := range copies {
++		item := SffsServerTitleCopy{SffsServerSearchStatus: SffsServerSearchStatus{ID: ID(c.ID), Name: c.Name, Status: c.Status},
++			URL: c.URL, Versions: make([]SffsServerVersion, 0, len(c.Versions))}
++		for _, v := range c.Versions {
++			item.Versions = append(item.Versions, SffsServerVersion{Resolution: v.Resolution, DynamicRange: v.DynamicRange,
++				VideoCodec: v.VideoCodec, AudioCodec: v.AudioCodec, Channels: v.Channels,
++				Languages: append([]string{}, v.Languages...), FileSize: v.FileSize})
++		}
++		out.Body.Items = append(out.Body.Items, item)
++	}
++	return out, nil
++}
+diff --git a/internal/linkedservers/copies.go b/internal/linkedservers/copies.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..b5402776dd4cdba65e3e765fd414b0d3129c35eb
+--- /dev/null
++++ b/internal/linkedservers/copies.go
+@@ -0,0 +1,136 @@
++package linkedservers
++
++import (
++	"context"
++	"net/http"
++	"net/url"
++)
++
++// Version est un fichier d'un titre sur un autre serveur, sans chemin ni nom
++// de fichier.
++type Version struct {
++	Resolution   string
++	DynamicRange string
++	VideoCodec   string
++	AudioCodec   string
++	Channels     int
++	Languages    []string
++	FileSize     int64
++}
++
++// ServerCopy est la réponse d'un serveur pour un titre précis. URL est vide
++// s'il ne l'a pas.
++type ServerCopy struct {
++	ServerStatus
++	URL      string
++	Versions []Version
++}
++
++type remoteDetail struct {
++	remoteItem
++	Versions []struct {
++		Resolution  string `json:"resolution"`
++		CodecVideo  string `json:"codec_video"`
++		CodecAudio  string `json:"codec_audio"`
++		HDR         bool   `json:"hdr"`
++		FileSize    int64  `json:"file_size"`
++		VideoTracks []struct {
++			VideoRange string `json:"video_range"`
++			HDR10Plus  bool   `json:"hdr10_plus"`
++		} `json:"video_tracks"`
++		AudioTracks []struct {
++			Language string `json:"language"`
++			Channels int    `json:"channels"`
++		} `json:"audio_tracks"`
++	} `json:"versions"`
++}
++
++func (r remote) detail(ctx context.Context, cred credentials, contentID string) (remoteDetail, error) {
++	var out remoteDetail
++	err := r.call(ctx, http.MethodGet, "/catalog/items/"+url.PathEscape(contentID), cred, nil, &out)
++	return out, err
++}
++
++// find cherche le titre par son identifiant TMDB : d'abord sous l'identifiant
++// que Silo lui donne d'habitude, puis par une recherche sur son nom. Le nom
++// seul ne suffit jamais. Rend un titre sans identifiant s'il est absent.
++func (r remote) find(ctx context.Context, cred credentials, kind, tmdbID, title string) (remoteDetail, error) {
++	matches := func(item remoteItem) bool {
++		return item.ContentID != "" && item.Type == kind && item.TMDBID == tmdbID &&
++			(item.InLibrary == nil || *item.InLibrary)
++	}
++	found, err := r.detail(ctx, cred, kind+"-tmdb-"+tmdbID)
++	if err == nil && matches(found.remoteItem) {
++		return found, nil
++	}
++	if err != nil && !hasStatus(err, http.StatusNotFound) {
++		return remoteDetail{}, err
++	}
++	if title == "" {
++		return remoteDetail{}, nil
++	}
++	items, err := r.search(ctx, cred, title, kind, searchLimit)
++	if err != nil {
++		return remoteDetail{}, err
++	}
++	for _, item := range items {
++		if matches(item) {
++			found, err := r.detail(ctx, cred, item.ContentID)
++			if hasStatus(err, http.StatusNotFound) {
++				return remoteDetail{}, nil
++			}
++			return found, err
++		}
++	}
++	return remoteDetail{}, nil
++}
++
++func (d remoteDetail) versions() []Version {
++	out := make([]Version, 0, len(d.Versions))
++	for _, v := range d.Versions {
++		version := Version{Resolution: v.Resolution, VideoCodec: v.CodecVideo, AudioCodec: v.CodecAudio, FileSize: v.FileSize}
++		if v.HDR {
++			version.DynamicRange = "HDR"
++		}
++		if len(v.VideoTracks) > 0 {
++			switch {
++			case v.VideoTracks[0].VideoRange == "DolbyVision":
++				version.DynamicRange = "Dolby Vision"
++			case v.VideoTracks[0].HDR10Plus:
++				version.DynamicRange = "HDR10+"
++			}
++		}
++		seen := map[string]bool{}
++		for _, track := range v.AudioTracks {
++			version.Channels = max(version.Channels, track.Channels)
++			if track.Language != "" && !seen[track.Language] {
++				seen[track.Language] = true
++				version.Languages = append(version.Languages, track.Language)
++			}
++		}
++		out = append(out, version)
++	}
++	return out
++}
++
++// Copies demande à chaque serveur du compte s'il a ce titre, et dans quelles
++// versions.
++func (s *Service) Copies(ctx context.Context, userID int, profileID, kind, tmdbID, title string) ([]ServerCopy, error) {
++	servers, err := s.List(ctx, userID, profileID)
++	if err != nil {
++		return nil, err
++	}
++	answers := askAll(ctx, s, userID, servers, func(ctx context.Context, r remote, cred credentials) (remoteDetail, error) {
++		return r.find(ctx, cred, kind, tmdbID, title)
++	})
++	out := make([]ServerCopy, 0, len(answers))
++	for _, answer := range answers {
++		copied := ServerCopy{ServerStatus: statusOf(answer.server, answer.err)}
++		if answer.err == nil && answer.value.ContentID != "" {
++			copied.URL = s.remote(answer.server.BaseURL).itemURL(answer.value.ContentID)
++			copied.Versions = answer.value.versions()
++		}
++		out = append(out, copied)
++	}
++	return out, nil
++}
+diff --git a/internal/linkedservers/search.go b/internal/linkedservers/search.go
+index b4e9d506039758c01fd982e7dbee94915d643cdf..8a3f1120700e4d9a05ae289c1b426fbdbad93783 100644
+--- a/internal/linkedservers/search.go
++++ b/internal/linkedservers/search.go
+@@ -51,69 +51,78 @@ type Results struct {
+ 	Servers []ServerStatus
+ }
+ 
+-type serverHits struct {
++// answer est la réponse d'un serveur à une question posée à tous.
++type answer[T any] struct {
+ 	server Server
+-	items  []remoteItem
++	value  T
+ 	err    error
+ }
+ 
+-// Search cherche dans tous les serveurs du compte en même temps. Un serveur
++// askAll pose la même question à tous les serveurs en même temps. Un serveur
+ // qui ne répond pas à temps est signalé et n'empêche pas les autres.
+-func (s *Service) Search(ctx context.Context, userID int, profileID, query, scope string) (Results, error) {
+-	servers, err := s.List(ctx, userID, profileID)
+-	if err != nil {
+-		return Results{}, err
+-	}
++func askAll[T any](ctx context.Context, s *Service, userID int, servers []Server, ask func(context.Context, remote, credentials) (T, error)) []answer[T] {
+ 	ctx, cancel := context.WithTimeout(s.addresses.Context(ctx, userID), searchTimeout)
+ 	defer cancel()
+-	hits := make([]serverHits, len(servers))
++	answers := make([]answer[T], len(servers))
+ 	var wg sync.WaitGroup
+ 	for i, server := range servers {
+ 		wg.Go(func() {
+-			hit := serverHits{server: server}
+-			done := make(chan struct{})
+-			var items []remoteItem
+-			var callErr error
++			done := make(chan answer[T], 1)
+ 			go func() {
+-				defer close(done)
+-				callErr = s.withAccess(ctx, server, func(r remote, cred credentials) error {
++				got := answer[T]{server: server}
++				got.err = s.withAccess(ctx, server, func(r remote, cred credentials) error {
+ 					var err error
+-					items, err = r.search(ctx, cred, query, scope, searchLimit)
++					got.value, err = ask(ctx, r, cred)
+ 					return err
+ 				})
++				done <- got
+ 			}()
+ 			// Un renouvellement d'accès survit au délai : ne pas l'attendre.
+ 			select {
+-			case <-done:
+-				hit.items, hit.err = items, callErr
++			case answers[i] = <-done:
+ 			case <-ctx.Done():
+-				hit.err = ErrUnreachable
++				answers[i] = answer[T]{server: server, err: ErrUnreachable}
+ 			}
+-			hits[i] = hit
+ 		})
+ 	}
+ 	wg.Wait()
++	return answers
++}
++
++func statusOf(server Server, err error) ServerStatus {
++	status := StatusOK
++	if errors.Is(err, ErrNeedsLogin) {
++		status = StatusNeedsLogin
++	} else if err != nil {
++		status = StatusUnreachable
++	}
++	return ServerStatus{ID: server.ID, Name: server.Name, Status: status}
++}
++
++// Search cherche dans tous les serveurs du compte en même temps.
++func (s *Service) Search(ctx context.Context, userID int, profileID, query, scope string) (Results, error) {
++	servers, err := s.List(ctx, userID, profileID)
++	if err != nil {
++		return Results{}, err
++	}
++	hits := askAll(ctx, s, userID, servers, func(ctx context.Context, r remote, cred credentials) ([]remoteItem, error) {
++		return r.search(ctx, cred, query, scope, searchLimit)
++	})
+ 	out := Results{Titles: s.merge(hits), Servers: make([]ServerStatus, 0, len(hits))}
+ 	for _, hit := range hits {
+-		status := StatusOK
+-		if errors.Is(hit.err, ErrNeedsLogin) {
+-			status = StatusNeedsLogin
+-		} else if hit.err != nil {
+-			status = StatusUnreachable
+-		}
+-		out.Servers = append(out.Servers, ServerStatus{ID: hit.server.ID, Name: hit.server.Name, Status: status})
++		out.Servers = append(out.Servers, statusOf(hit.server, hit.err))
+ 	}
+ 	return out, nil
+ }
+ 
+ // merge réunit les copies d'un même titre. L'ordre suit le meilleur rang
+ // obtenu sur un serveur.
+-func (s *Service) merge(hits []serverHits) []Title {
++func (s *Service) merge(hits []answer[[]remoteItem]) []Title {
+ 	titles := []*Title{}
+ 	index := map[string]*Title{}
+ 	for _, hit := range hits {
+ 		r := s.remote(hit.server.BaseURL)
+-		for rank, item := range hit.items {
++		for rank, item := range hit.value {
+ 			if item.ContentID == "" || (item.Type != "movie" && item.Type != "series") ||
+ 				(item.InLibrary != nil && !*item.InLibrary) {
+ 				continue
+diff --git a/internal/linkedservers/service_test.go b/internal/linkedservers/service_test.go
+index d08bc228a6b556163bed8ba756ef43a5fabb3de5..b4e466fda98daf44f877709947ae2d83a4cdc444 100644
+--- a/internal/linkedservers/service_test.go
++++ b/internal/linkedservers/service_test.go
+@@ -116,6 +116,7 @@ type friend struct {
+ 	logouts   atomic.Int32
+ 	valid     atomic.Value
+ 	items     string
++	details   map[string]string
+ }
+ 
+ func newFriend(t *testing.T, items string) *friend {
+@@ -179,6 +180,13 @@ func newFriend(t *testing.T, items string) *friend {
+ 		}
+ 		answer(w, `{"items":`+f.items+`}`)
+ 	}))
++	mux.HandleFunc("GET /api/v2/catalog/items/{id}", signedIn(func(w http.ResponseWriter, r *http.Request) {
++		if body, ok := f.details[r.PathValue("id")]; ok {
++			answer(w, body)
++			return
++		}
++		w.WriteHeader(http.StatusNotFound)
++	}))
+ 	mux.HandleFunc("POST /api/v2/auth/logout", func(w http.ResponseWriter, _ *http.Request) {
+ 		f.logouts.Add(1)
+ 		w.WriteHeader(http.StatusNoContent)
+@@ -391,3 +399,36 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
+ 		t.Fatalf("err %v, reached %v", err, reached.Load())
+ 	}
+ }
++
++func TestCopiesMatchByTMDBOnly(t *testing.T) {
++	s, _ := newTestService()
++	const detail = `{"content_id":"ID","type":"movie","title":"Dune","tmdb_id":"438631","versions":[{"resolution":"2160p","codec_video":"hevc","codec_audio":"truehd","hdr":true,"file_size":5,"file_path":"/secret","video_tracks":[{"video_range":"DolbyVision"}],"audio_tracks":[{"language":"fr","channels":8},{"language":"fr","channels":6},{"language":"en","channels":6}]}]}`
++	usual := newFriend(t, `[]`)
++	usual.details = map[string]string{"movie-tmdb-438631": strings.Replace(detail, "ID", "movie-tmdb-438631", 1)}
++	other := newFriend(t, `[{"content_id":"zz","type":"movie","title":"Dune","tmdb_id":"841"},{"content_id":"m9","type":"movie","title":"Dune","tmdb_id":"438631"}]`)
++	other.details = map[string]string{"m9": strings.Replace(detail, "ID", "m9", 1)}
++	without := newFriend(t, `[{"content_id":"zz","type":"movie","title":"Dune","tmdb_id":"841"}]`)
++	link(t, s, usual, "usuel")
++	link(t, s, other, "autre")
++	link(t, s, without, "sans")
++	got, err := s.Copies(t.Context(), 7, "adulte", "movie", "438631", "Dune")
++	if err != nil || len(got) != 3 {
++		t.Fatalf("got %+v %v", got, err)
++	}
++	want := map[string]string{"usuel": usual.URL + "/item/movie-tmdb-438631", "autre": other.URL + "/item/m9", "sans": ""}
++	for _, c := range got {
++		if c.Status != StatusOK || c.URL != want[c.Name] {
++			t.Errorf("%s: %+v", c.Name, c)
++		}
++		if c.URL == "" {
++			continue
++		}
++		v := c.Versions[0]
++		if v.Resolution != "2160p" || v.DynamicRange != "Dolby Vision" || v.Channels != 8 || strings.Join(v.Languages, ",") != "fr,en" {
++			t.Errorf("%s: %+v", c.Name, v)
++		}
++	}
++	if _, err := s.Copies(t.Context(), 7, "enfant", "movie", "438631", "Dune"); !errors.Is(err, ErrProfileRefused) {
++		t.Fatalf("child: %v", err)
++	}
++}
+diff --git a/web/src/api/v2/operations.ts b/web/src/api/v2/operations.ts
+index 6f6b649738648316c6190cdce9ea2c61d141731d..da156f905178d73e933eae2bde9cf4adbcbe19d9 100644
+--- a/web/src/api/v2/operations.ts
++++ b/web/src/api/v2/operations.ts
+@@ -747,6 +747,7 @@ export const v2Operations = {
+   "GET /api/v2/sffs/deezer/search": "searchSffsDeezer",
+   "GET /api/v2/sffs/linked-servers": "listSffsLinkedServers",
+   "GET /api/v2/sffs/linked-servers/search": "searchSffsLinkedServers",
++  "GET /api/v2/sffs/linked-servers/titles/{type}/{tmdb_id}": "listSffsLinkedServerCopies",
+   "GET /api/v2/sffs/linked-servers/{id}/profiles": "listSffsLinkedServerProfiles",
+   "GET /api/v2/sffs/people/{tmdb_id}/filmography": "getSffsPersonFilmography",
+   "GET /api/v2/sffs/soundtrack": "getSffsSoundtrack",
+diff --git a/web/src/api/v2/schema.ts b/web/src/api/v2/schema.ts
+index 5e8e9ded318e68a37c1465b8f8fcdc9850723a35..ff7207eb502ec8cfd574078ed1065a8cac0027cb 100644
+--- a/web/src/api/v2/schema.ts
++++ b/web/src/api/v2/schema.ts
+@@ -16860,6 +16860,23 @@ export interface paths {
+     patch?: never;
+     trace?: never;
+   };
++  "/api/v2/sffs/linked-servers/titles/{type}/{tmdb_id}": {
++    parameters: {
++      query?: never;
++      header?: never;
++      path?: never;
++      cookie?: never;
++    };
++    /** Ask every linked server for its copy of one title. */
++    get: operations["listSffsLinkedServerCopies"];
++    put?: never;
++    post?: never;
++    delete?: never;
++    options?: never;
++    head?: never;
++    patch?: never;
++    trace?: never;
++  };
+   "/api/v2/sffs/people/{tmdb_id}/filmography": {
+     parameters: {
+       query?: never;
+@@ -50839,6 +50856,10 @@ export interface components {
+       /** @description Profiles without a PIN. Empty, never null */
+       items: components["schemas"]["SffsRemoteProfile"][];
+     };
++    SffsServerCopiesOutputBody: {
++      /** @description One per linked server. Empty, never null */
++      items: components["schemas"]["SffsServerTitleCopy"][];
++    };
+     SffsServerCopy: {
+       /**
+        * @description Best file's resolution, when that server tells it
+@@ -50903,6 +50924,58 @@ export interface components {
+        */
+       year?: number;
+     };
++    SffsServerTitleCopy: {
++      /**
++       * @description Opaque identifier
++       * @example 3f2a9d5e-6b1c-4c7e-9a0d-2f4b8c1e7a35
++       */
++      id: string;
++      /** @example Silo d'un ami */
++      name: string;
++      /**
++       * @example ok
++       * @enum {string}
++       */
++      status: "ok" | "needs_login" | "unreachable";
++      /**
++       * Format: uri
++       * @description The title's page on that server; absent when it does not have it
++       */
++      url?: string;
++      /** @description Empty for a series. Never null */
++      versions: components["schemas"]["SffsServerVersion"][];
++    };
++    SffsServerVersion: {
++      /** @example truehd */
++      audio_codec?: string;
++      /**
++       * Format: int64
++       * @example 8
++       */
++      channels?: number;
++      /**
++       * @description Display text; absent for SDR or when unknown
++       * @example Dolby Vision
++       */
++      dynamic_range?: string;
++      /**
++       * Format: int64
++       * @description Bytes
++       * @example 76525579796
++       */
++      file_size?: number;
++      /**
++       * @description Audio languages as that server names them, normally BCP 47. Empty, never null
++       * @example [
++       *       "fr"
++       *     ]
++       */
++      languages: string[];
++      /** @example 2160p */
++      resolution?: string;
++      /** @example hevc */
++      video_codec?: string;
++    };
+     SffsSoundtrack: {
+       /** @description Absent when no soundtrack album is found */
+       album?: components["schemas"]["SffsSoundtrackAlbum"];
+@@ -204964,6 +205037,119 @@ export interface operations {
+       };
+     };
+   };
++  listSffsLinkedServerCopies: {
++    parameters: {
++      query?: {
++        /** @description Name to search when a server files the title under another identifier; a match still needs the TMDB identifier */
++        title?: string;
++      };
++      header: {
++        /** @description The household profile acting for this request; it must belong to the authenticated account. */
++        "X-Profile-Id": string;
++        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
++        "X-Profile-Token"?: string;
++      };
++      path: {
++        /** @description TMDB identifier (external, not a Silo ID) */
++        tmdb_id: number;
++        type: "movie" | "series";
++      };
++      cookie?: never;
++    };
++    requestBody?: never;
++    responses: {
++      /** @description OK */
++      200: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/json": components["schemas"]["SffsServerCopiesOutputBody"];
++        };
++      };
++      /** @description Bad Request */
++      400: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Unauthorized */
++      401: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Forbidden */
++      403: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Not Found */
++      404: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Not Acceptable */
++      406: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Unprocessable Entity */
++      422: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Too Many Requests */
++      429: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Internal Server Error */
++      500: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Service Unavailable */
++      503: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++    };
++  };
+   getSffsPersonFilmography: {
+     parameters: {
+       query?: {
+diff --git a/web/src/api/v2/sffsLinkedServers.ts b/web/src/api/v2/sffsLinkedServers.ts
+index 0a2c639c616703822537308f82a6829ee4b4968a..5738824dfd2430f453f07428931348aa7dda0e6e 100644
+--- a/web/src/api/v2/sffsLinkedServers.ts
++++ b/web/src/api/v2/sffsLinkedServers.ts
+@@ -29,3 +29,17 @@ export const updateLinkedServer = (id: string, body: { name?: string; profile_id
+ 
+ export const deleteLinkedServer = (id: string) =>
+   v2("DELETE /api/v2/sffs/linked-servers/{id}", { path: { id } });
++
++export type SffsServerTitleCopy = Schemas["SffsServerTitleCopy"];
++
++export const listServerCopies = (
++  type: "movie" | "series",
++  tmdbID: number,
++  title: string,
++  signal?: AbortSignal,
++) =>
++  v2("GET /api/v2/sffs/linked-servers/titles/{type}/{tmdb_id}", {
++    path: { type, tmdb_id: tmdbID },
++    query: { title: title.slice(0, 200) },
++    signal,
++  });
+diff --git a/web/src/hooks/queries/sffsLinkedServers.ts b/web/src/hooks/queries/sffsLinkedServers.ts
+index 8b715f7067cbb8e11a14a63ec2563b111c03896b..9ee3c99d93d3f43564264276fd30b6769cd6aad1 100644
+--- a/web/src/hooks/queries/sffsLinkedServers.ts
++++ b/web/src/hooks/queries/sffsLinkedServers.ts
+@@ -1,6 +1,7 @@
+ import { keepPreviousData, useQuery } from "@tanstack/react-query";
+ import {
+   listLinkedServers,
++  listServerCopies,
+   searchLinkedServers,
+   type SffsSearchScope,
+ } from "@/api/v2/sffsLinkedServers";
+@@ -48,3 +49,19 @@ export function useLinkedServerSearch(query: string, mediaScope: string | undefi
+     retry: false,
+   });
+ }
++
++/** Les serveurs reliés qui ont ce film ou cette série. */
++export function useServerCopies(item: { type: string; title: string; tmdb_id?: string }) {
++  const { profile } = useCurrentProfile();
++  const servers = useLinkedServers();
++  const type = item.type === "movie" || item.type === "series" ? item.type : null;
++  const tmdbID = Number(item.tmdb_id) || 0;
++  return useQuery({
++    queryKey: [...linkedServerKeys.all, "copies", profile?.id ?? "", type, tmdbID],
++    queryFn: ({ signal }) => listServerCopies(type ?? "movie", tmdbID, item.title, signal),
++    enabled: type !== null && tmdbID > 0 && (servers.data?.items.length ?? 0) > 0,
++    staleTime: 5 * 60 * 1000,
++    retry: false,
++    select: (data) => data.items.filter((copy) => copy.url),
++  });
++}
+diff --git a/web/src/pages/ItemDetail/components/ActionBar.tsx b/web/src/pages/ItemDetail/components/ActionBar.tsx
+index 01440995ee95c1f202176e1d722bece952ae22ce..0bbdfc5d46083e6d29d1f826b9c625fa7ac5c3b4 100644
+--- a/web/src/pages/ItemDetail/components/ActionBar.tsx
++++ b/web/src/pages/ItemDetail/components/ActionBar.tsx
+@@ -223,6 +223,8 @@ export interface ActionBarLink {
+ }
+ 
+ export interface ActionBarProps {
++  /** sffs : bouton de plus après les versions, absent quand il n'a rien à montrer. */
++  streamExtra?: ReactNode;
+   compactMobile?: boolean;
+   contentId?: string;
+   canAddToCollection?: boolean;
+@@ -420,6 +422,7 @@ export default function ActionBar({
+   preferredSubtitleTrackSignature,
+   subtitleMode,
+   showForcedSubtitles,
++  streamExtra,
+ }: ActionBarProps) {
+   const t = useT();
+   const resumeLabel = t("web.detail.actions.resume");
+@@ -1173,7 +1176,7 @@ export default function ActionBar({
+ 
+   // The subtitle control is available even when the selected file has no
+   // embedded tracks because downloaded subtitles are loaded on demand.
+-  const hasStreamControls = Boolean(selectedVersion);
++  const hasStreamControls = Boolean(selectedVersion || streamExtra);
+ 
+   return (
+     <div className="detail-action-bar space-y-2.5" data-compact-mobile={compactMobile || undefined}>
+@@ -1516,6 +1519,7 @@ export default function ActionBar({
+               versionPicked={versionPicked}
+             />
+           )}
++          {streamExtra}
+           {selectedVersion && (selectedVersion.audio_tracks?.length ?? 0) > 0 && (
+             <AudioTracksPopover
+               version={selectedVersion}
+diff --git a/web/src/pages/ItemDetail/components/MediaUserActionBar.tsx b/web/src/pages/ItemDetail/components/MediaUserActionBar.tsx
+index d853d7e02346c74112498d10e0b7621bf3d6e48b..e51bb7827eccb6adee4ec97964391262405b0751 100644
+--- a/web/src/pages/ItemDetail/components/MediaUserActionBar.tsx
++++ b/web/src/pages/ItemDetail/components/MediaUserActionBar.tsx
+@@ -13,6 +13,8 @@ import {
+ } from "@/hooks/queries/titleAllowances";
+ import { useT } from "@/i18n";
+ 
++import OtherServersDropdown from "@/pages/sffs/OtherServersDropdown";
++import { useServerCopies } from "@/hooks/queries/sffsLinkedServers";
+ import ActionBar, { type ActionBarProps } from "./ActionBar";
+ import { issueTargetOfItem } from "@/lib/issueText";
+ import { useCatchUpAction } from "./useCatchUpAction";
+@@ -46,6 +48,7 @@ interface MediaUserActionBarProps extends Omit<ActionBarProps, UserActionProps>
+  */
+ export default function MediaUserActionBar({ item, ...props }: MediaUserActionBarProps) {
+   const t = useT();
++  const { data: serverCopies } = useServerCopies(item);
+   const isFavorite = item.user_state?.is_favorite ?? false;
+   const inWatchlist = item.user_state?.in_watchlist ?? false;
+   const notInterested = item.user_state?.not_interested ?? false;
+@@ -92,6 +95,9 @@ export default function MediaUserActionBar({ item, ...props }: MediaUserActionBa
+   return (
+     <>
+       <ActionBar
++        streamExtra={
++          serverCopies?.length ? <OtherServersDropdown copies={serverCopies} /> : undefined
++        }
+         {...props}
+         {...watchedActions}
+         itemTitle={item.title}
+diff --git a/web/src/pages/sffs/OtherServersDropdown.test.tsx b/web/src/pages/sffs/OtherServersDropdown.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..fc63428ccc7f8c19fe014ddddbf449abc7e38a09
+--- /dev/null
++++ b/web/src/pages/sffs/OtherServersDropdown.test.tsx
+@@ -0,0 +1,34 @@
++import { fireEvent, render, screen } from "@testing-library/react";
++import { describe, expect, it } from "vitest";
++import type { SffsServerTitleCopy } from "@/api/v2/sffsLinkedServers";
++import OtherServersDropdown from "./OtherServersDropdown";
++
++const copy: SffsServerTitleCopy = {
++  id: "a",
++  name: "Serveur A",
++  status: "ok",
++  url: "https://a.test/item/movie-tmdb-1",
++  versions: [
++    {
++      resolution: "2160p",
++      dynamic_range: "Dolby Vision",
++      video_codec: "hevc",
++      audio_codec: "truehd",
++      channels: 8,
++      languages: ["fr", "en"],
++      file_size: 76_525_579_796,
++    },
++    { resolution: "1080p", languages: [] },
++  ],
++};
++
++describe("OtherServersDropdown", () => {
++  it("liste les versions et ouvre la fiche sur l'autre serveur", () => {
++    render(<OtherServersDropdown copies={[copy]} />);
++    fireEvent.click(screen.getByRole("button", { name: /Autres serveurs/ }));
++    expect(screen.getByRole("link", { name: /Serveur A/ })).toHaveAttribute("href", copy.url);
++    expect(screen.getByText("2160p · Dolby Vision · HEVC")).toBeInTheDocument();
++    expect(screen.getByText(/TRUEHD .*FR, EN/)).toBeInTheDocument();
++    expect(screen.getAllByRole("listitem")).toHaveLength(2);
++  });
++});
+diff --git a/web/src/pages/sffs/OtherServersDropdown.tsx b/web/src/pages/sffs/OtherServersDropdown.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..5896986291f2497e6f3e92dcce387d45e8e31565
+--- /dev/null
++++ b/web/src/pages/sffs/OtherServersDropdown.tsx
+@@ -0,0 +1,76 @@
++/* eslint-disable formatjs/no-literal-string-in-jsx -- sffs : textes en français, propres à ce serveur */
++import { ChevronDown, ExternalLink, Server } from "lucide-react";
++import type { SffsServerTitleCopy } from "@/api/v2/sffsLinkedServers";
++import { Button } from "@/components/ui/button";
++import { formatChannels, formatFileSize } from "@/lib/mediaFormat";
++import DetailPopover from "@/pages/ItemDetail/components/DetailPopover";
++
++type Version = SffsServerTitleCopy["versions"][number];
++
++function versionTitle(version: Version): string {
++  return (
++    [version.resolution, version.dynamic_range, version.video_codec?.toUpperCase()]
++      .filter(Boolean)
++      .join(" · ") || "Version"
++  );
++}
++
++function versionDetail(version: Version): string {
++  return [
++    version.audio_codec?.toUpperCase(),
++    version.channels ? formatChannels(version.channels) : "",
++    version.languages.join(", ").toUpperCase(),
++    version.file_size ? formatFileSize(version.file_size) : "",
++  ]
++    .filter(Boolean)
++    .join(" · ");
++}
++
++const ROW_CLASS =
++  "hover:bg-accent/50 focus-visible:ring-ring flex items-center gap-3 rounded-lg px-3 py-2 text-start outline-none focus-visible:ring-2";
++
++/** sffs : les copies de ce titre sur les serveurs reliés ; un choix s'ouvre là-bas. */
++export default function OtherServersDropdown({ copies }: { copies: SffsServerTitleCopy[] }) {
++  return (
++    <DetailPopover
++      contentClassName="w-80 p-1.5"
++      trigger={
++        <Button
++          variant="glass"
++          className="h-8 max-w-full min-w-0 shrink gap-1.5 rounded-full px-3 text-xs font-medium"
++        >
++          <Server className="size-3.5" aria-hidden />
++          Autres serveurs
++          <span className="text-muted-foreground max-w-44 truncate text-[0.6875rem] font-normal">
++            {copies.length === 1 ? copies[0]?.name : copies.length}
++          </span>
++          <ChevronDown className="text-muted-foreground size-3" aria-hidden />
++        </Button>
++      }
++    >
++      <div className="max-h-[60vh] space-y-2 overflow-y-auto">
++        {copies.map((copy) => (
++          <section key={copy.id} aria-label={copy.name}>
++            <a href={copy.url} target="_blank" rel="noopener noreferrer" className={ROW_CLASS}>
++              <span className="min-w-0 flex-1 truncate text-sm font-semibold">{copy.name}</span>
++              <span className="text-muted-foreground text-xs">Ouvrir</span>
++              <ExternalLink className="text-muted-foreground size-3.5 shrink-0" aria-hidden />
++            </a>
++            {copy.versions.length > 0 ? (
++              <ul aria-label={`Versions sur ${copy.name}`}>
++                {copy.versions.map((version, index) => (
++                  <li key={index} className="px-3 py-1.5">
++                    <span className="block truncate text-sm">{versionTitle(version)}</span>
++                    <span className="text-muted-foreground block truncate text-xs">
++                      {versionDetail(version)}
++                    </span>
++                  </li>
++                ))}
++              </ul>
++            ) : null}
++          </section>
++        ))}
++      </div>
++    </DetailPopover>
++  );
++}
