@@ -97,6 +97,9 @@ func startUI(cfg config, wc watchConfig, dataDir string) *uiServer {
 	mux.Handle("GET /api/usenet/servers", u.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, usenet.serversView()) }))
 	mux.Handle("PUT /api/usenet/servers", u.auth(u.usenetSaveServers))
 	mux.Handle("POST /api/usenet/servers/test", u.auth(u.usenetTestServer))
+	mux.Handle("GET /api/usenet/indexers", u.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, usenet.indexersView()) }))
+	mux.Handle("PUT /api/usenet/indexers", u.auth(u.usenetSaveIndexers))
+	mux.Handle("POST /api/usenet/indexers/test", u.auth(u.usenetTestIndexer))
 	mux.Handle("GET /api/changes", u.auth(func(w http.ResponseWriter, r *http.Request) {
 		n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		writeJSON(w, stats.recentChanges(n))
@@ -477,6 +480,32 @@ func (u *uiServer) usenetSaveServers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, usenet.serversView())
+}
+
+func (u *uiServer) usenetSaveIndexers(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Indexers *[]usenetIndexer `json:"indexers"`
+	}
+	if !jsonBody(w, r, &in) {
+		return
+	}
+	if in.Indexers == nil { // corps incomplet : ne pas le prendre pour une liste vidée
+		http.Error(w, "liste des indexeurs manquante", http.StatusBadRequest)
+		return
+	}
+	if err := usenet.saveIndexers(*in.Indexers); err != nil {
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
+	writeJSON(w, usenet.indexersView())
+}
+
+func (u *uiServer) usenetTestIndexer(w http.ResponseWriter, r *http.Request) {
+	var in usenetIndexer
+	if !jsonBody(w, r, &in) {
+		return
+	}
+	writeJSON(w, usenet.testIndexer(r.Context(), in))
 }
 
 func (u *uiServer) usenetTestServer(w http.ResponseWriter, r *http.Request) {

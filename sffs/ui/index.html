@@ -272,6 +272,46 @@
 
         <article class="card wide">
           <div class="card-head">
+            <h2>Indexeurs</h2>
+            <span class="muted small" id="ix-mode"></span>
+          </div>
+          <p class="muted small">Un indexeur Newznab sert à <b>trouver</b> les releases ; les serveurs ci-dessus les stockent. <b>Couper</b> un indexeur arrête toute requête vers lui et masque ses releases, sauf celles déjà lues ; elles reviennent s'il est réactivé. Les changements s'appliquent sans redémarrer ; Silo suit après quelques minutes.</p>
+          <div class="table-wrap">
+            <table class="servers">
+              <thead><tr><th>Indexeur</th><th>État</th><th class="num">Références</th><th class="num">Requêtes du jour</th><th class="num">NZB du jour</th><th>Veille films</th><th>Veille séries</th><th></th></tr></thead>
+              <tbody id="ix-rows"></tbody>
+            </table>
+          </div>
+          <p class="error" id="ix-error" role="alert"></p>
+          <button type="button" class="primary" id="ix-add">Ajouter un indexeur</button>
+        </article>
+
+        <article class="card wide" id="ix-form-card" hidden>
+          <h2 id="ix-form-title">Indexeur</h2>
+          <form id="ix-form" class="srv-form" autocomplete="off">
+            <label>Nom<input name="name" required maxlength="40"></label>
+            <label>Adresse de l'API<input name="url" required placeholder="https://exemple.com/api"></label>
+            <label>Clé d'API<input name="apikey" type="password" autocomplete="new-password"></label>
+            <label>Catégories films<input name="movie_cats" placeholder="2000"></label>
+            <label>Catégories séries<input name="tv_cats" placeholder="5000"></label>
+            <label>Requêtes par jour<input name="daily_requests" type="number" min="1" max="100000" required></label>
+            <label>NZB par jour<input name="daily_grabs" type="number" min="1" max="100000" required></label>
+            <label>Résultats par page<input name="page" type="number" min="1" max="5000" required></label>
+            <label>Pages anciennes par jour<input name="backfill_pages" type="number" min="0" max="1000" required></label>
+            <label>Recherche des films par<select name="movie_id"><option value="tmdbid">TMDB</option><option value="imdbid">IMDb</option></select></label>
+            <label>Recherche des séries par<select name="tv_id"><option value="tmdbid">TMDB</option><option value="imdbid">IMDb</option></select></label>
+            <label class="check"><input name="disabled" type="checkbox"> Coupé</label>
+            <div class="form-actions">
+              <button type="submit" class="primary">Enregistrer</button>
+              <button type="button" class="ghost" id="ix-test">Tester (une requête)</button>
+              <button type="button" class="ghost" id="ix-cancel">Annuler</button>
+              <span class="small" id="ix-test-result" role="status"></span>
+            </div>
+          </form>
+        </article>
+
+        <article class="card wide">
+          <div class="card-head">
             <h2>Consommation par jour</h2>
             <span class="muted small">30 derniers jours, données reçues des serveurs</span>
           </div>

@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -171,17 +170,6 @@ func (s *usenetSvc) saveServers(in []serverInput, passwords *[]string) error {
 	}
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
-	raw, err := os.ReadFile(s.cfgPath)
-	if err != nil {
-		return err
-	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return fmt.Errorf("usenet.json illisible : %w", err)
-	}
-	if doc["providers"], err = json.Marshal(ps); err != nil {
-		return err
-	}
 	if passwords != nil {
 		var clean []string
 		for _, p := range *passwords {
@@ -189,20 +177,14 @@ func (s *usenetSvc) saveServers(in []serverInput, passwords *[]string) error {
 				clean = append(clean, p)
 			}
 		}
-		if doc["passwords"], err = json.Marshal(clean); err != nil {
-			return err
-		}
 		*passwords = clean
 	}
-	out, err := json.MarshalIndent(doc, "", " ")
-	if err != nil {
+	if err := s.editConfig(func(doc map[string]json.RawMessage) (err error) {
+		if doc["providers"], err = json.Marshal(ps); err == nil && passwords != nil {
+			doc["passwords"], err = json.Marshal(*passwords)
+		}
 		return err
-	}
-	tmp := s.cfgPath + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, s.cfgPath); err != nil {
+	}); err != nil {
 		return err
 	}
 	s.mu.Lock()

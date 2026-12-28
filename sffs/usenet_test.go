@@ -181,6 +181,7 @@ func TestUsenetSubstitute(t *testing.T) {
 	defer func() { usenet = old }()
 	s := &usenetSvc{sffs: config{langs: []string{"fr"}, remux: true}, refs: map[string]*usenetRef{}, byKey: map[gateKey][]*usenetRef{},
 		st: usenetState{Jobs: map[string]*usenetJob{}, Dead: map[string]usenetDead{}}}
+	s.cfg.Indexers = []usenetIndexer{{Name: "TM"}, {Name: "E"}}
 	usenet = s
 	k := gateKey{series: true, tmdb: 210763}
 	pack := &usenetRef{Indexer: "TM", GUID: "p", Name: "Show.S01.FRENCH.1080p.WEB.x264-A", Size: 9000, Series: true, TMDB: 210763, Season: 1, Langs: "French"}

@@ -402,7 +402,7 @@ function renderStatus(s) {
 // ---------------------------------------------------------------- Usenet et demandes
 
 function pollCell(p, now) {
-  if (!p || !p.at) return `<span class="muted">pas encore</span>`;
+  if (!p || !p.at || new Date(p.at).getFullYear() < 2000) return `<span class="muted">pas encore</span>`; // date Go vide : 0001
   const r = p.error ? badge("erreur", "bad") + ` <span class="small">${esc(p.error)}</span>` : (p.fresh ? `+${num(p.fresh)}` : "à jour");
   return `${esc(since(p.at, now))} · ${r}`;
 }
@@ -735,6 +735,121 @@ function initServers() {
   });
 }
 
+// ---------------------------------------------------------------- indexeurs
+
+let ixs = { indexers: [] };
+let ixEdit = null; // position modifiée, -1 pour un ajout
+let ixBusy = false;
+const ixFields = ["name", "url", "movie_cats", "tv_cats", "daily_requests", "daily_grabs", "page", "backfill_pages", "movie_id", "tv_id"];
+const ixNumbers = new Set(["daily_requests", "daily_grabs", "page", "backfill_pages"]);
+
+function renderIndexers() {
+  const list = ixs.indexers || [], now = serverNow;
+  const on = list.filter((x) => !x.disabled).length;
+  $("ix-mode").textContent = `${on} actif${on > 1 ? "s" : ""} · veille toutes les ${ixs.poll_minutes} min`;
+  $("ix-rows").innerHTML = list.length ? list.map((x, i) => `<tr class="${x.disabled ? "off" : ""}">
+      <td><b>${esc(x.name)}</b><span class="host">${esc(x.url)}${x.has_key ? "" : " · sans clé"}</span></td>
+      <td>${x.disabled ? badge("coupé", "warn") : badge("actif", "ok")}</td>
+      <td class="num">${num(x.refs)}</td>
+      <td class="num">${num(x.requests)} / ${num(x.daily_requests)}</td><td class="num">${num(x.grabs)} / ${num(x.daily_grabs)}</td>
+      <td>${pollCell(x.movies, now)}</td><td>${pollCell(x.shows, now)}</td>
+      <td class="actions">
+        <button type="button" class="ghost" data-ix-toggle="${i}">${x.disabled ? "Réactiver" : "Couper"}</button>
+        <button type="button" class="ghost" data-ix-edit="${i}">Modifier</button>
+        <button type="button" class="ghost" data-ix-del="${i}">Supprimer</button>
+      </td></tr>`).join("") : `<tr><td colspan="8" class="empty">Aucun indexeur</td></tr>`;
+}
+
+async function loadIndexers() {
+  ixs = await api("/api/usenet/indexers");
+  if (ixs.enabled) renderIndexers();
+}
+
+// Liste à envoyer : celle reçue (clé absente = inchangée).
+function ixPayload(list) {
+  return list.map((x) => ({ ...Object.fromEntries(ixFields.map((k) => [k, x[k]])), disabled: !!x.disabled, apikey: x.apikey || "" }));
+}
+
+async function saveIndexers(list) {
+  ixBusy = true;
+  $("ix-error").textContent = "";
+  try {
+    ixs = await api("/api/usenet/indexers", { method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ indexers: ixPayload(list) }) });
+    renderIndexers();
+    return true;
+  } catch (e) {
+    if (e.message !== "auth") $("ix-error").textContent = e.message.trim();
+    return false;
+  } finally { ixBusy = false; }
+}
+
+function formIndexer() {
+  const f = $("ix-form").elements;
+  const x = { apikey: f.apikey.value.trim(), disabled: f.disabled.checked };
+  for (const k of ixFields) x[k] = ixNumbers.has(k) ? +f[k].value : f[k].value.trim();
+  return x;
+}
+
+function openIndexerForm(i) {
+  ixEdit = i;
+  const x = i >= 0 ? ixs.indexers[i] : { name: "", url: "", movie_cats: "2000", tv_cats: "5000", daily_requests: 100, daily_grabs: 20,
+    page: 100, backfill_pages: 0, movie_id: "tmdbid", tv_id: "tmdbid", disabled: false };
+  const f = $("ix-form").elements;
+  for (const k of ixFields) f[k].value = x[k];
+  f.name.readOnly = i >= 0; // ses références portent ce nom
+  f.apikey.value = ""; f.apikey.placeholder = x.has_key ? "inchangée" : ""; f.apikey.required = !x.has_key;
+  f.disabled.checked = !!x.disabled;
+  $("ix-form-title").textContent = i >= 0 ? `Modifier ${x.name}` : "Ajouter un indexeur";
+  $("ix-test-result").textContent = "";
+  $("ix-form-card").hidden = false;
+  (i >= 0 ? f.url : f.name).focus();
+}
+
+function closeIndexerForm() { ixEdit = null; $("ix-form-card").hidden = true; }
+
+function initIndexers() {
+  $("ix-add").addEventListener("click", () => openIndexerForm(-1));
+  $("ix-cancel").addEventListener("click", closeIndexerForm);
+  $("ix-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (ixBusy) return;
+    const x = formIndexer();
+    const list = [...(ixs.indexers || [])];
+    if (ixEdit >= 0) list[ixEdit] = x; else list.push(x);
+    if (await saveIndexers(list)) closeIndexerForm();
+  });
+  $("ix-test").addEventListener("click", async () => {
+    const out = $("ix-test-result");
+    out.textContent = "recherche…"; out.className = "small muted";
+    try {
+      const r = await api("/api/usenet/indexers/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(formIndexer()) });
+      const usable = r.ok && r.tmdb > 0;
+      out.textContent = !r.ok ? `échec : ${r.error}` : !r.items ? "répond, mais aucun résultat dans ces catégories"
+        : r.tmdb ? `répond : ${num(r.tmdb)} résultats sur ${num(r.items)} avec un identifiant TMDB (${num(r.ms)} ms)`
+          : "répond, mais sans identifiant TMDB : ses releases ne pourraient pas être rattachées à un titre";
+      out.className = "small " + (usable ? "" : "error");
+    } catch (e) { out.textContent = e.message; out.className = "small error"; }
+  });
+  $("ix-rows").addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button");
+    if (!b || ixBusy) return;
+    const list = [...(ixs.indexers || [])];
+    if (b.dataset.ixEdit) return openIndexerForm(+b.dataset.ixEdit);
+    if (b.dataset.ixDel) {
+      const i = +b.dataset.ixDel;
+      if (!confirm(`Supprimer ${list[i].name} et effacer ses ${num(list[i].refs)} références ? Pour les garder, coupe-le plutôt.`)) return;
+      list.splice(i, 1);
+    } else {
+      const i = +b.dataset.ixToggle, x = list[i];
+      if (!confirm(x.disabled ? `Réactiver ${x.name} ? sffs va l'interroger tout de suite.` : `Couper ${x.name} ? Ses releases pas encore lues disparaîtront de Silo.`)) return;
+      list[i] = { ...x, disabled: !x.disabled };
+    }
+    closeIndexerForm();
+    saveIndexers(list);
+  });
+}
+
 // ---------------------------------------------------------------- configuration
 
 async function loadConfig() {
@@ -768,6 +883,7 @@ async function refresh() {
     if (tab === "plays") renderPlays();
     if (tab === "changes") await loadChanges();
     if (tab === "usenet" && !srvBusy) await loadServers();
+    if (tab === "usenet" && !ixBusy) await loadIndexers();
   } catch (e) {
     if (e.message === "auth") return;
     $("stale").hidden = false;
@@ -783,7 +899,7 @@ function selectTab(name) {
   if (name === "plays") renderPlays();
   if (name === "config" && !configLoaded) loadConfig().catch(() => {});
   if (name === "changes") loadChanges().catch(() => {});
-  if (name === "usenet") loadServers().catch(() => {});
+  if (name === "usenet") { loadServers().catch(() => {}); loadIndexers().catch(() => {}); }
 }
 
 function showLogin() {
@@ -819,7 +935,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     showLogin();
   });
   for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => selectTab(b.dataset.tab));
-  initServers();
+  initServers(); initIndexers();
   for (const id of ["play-search", "play-filter", "play-source", "play-period"]) $(id).addEventListener("input", renderPlays);
   for (const id of ["chg-search", "chg-state", "chg-kind", "chg-source", "chg-period"]) $(id).addEventListener("input", renderChanges);
   const togglePass = (ev) => {

@@ -167,6 +167,8 @@ type usenetSvc struct {
 	nzbDir  string           // NZB des releases lues directement
 	cfgPath string           // usenet.json (serveurs modifiés depuis l'interface)
 	cfgMu   sync.Mutex       // écriture de usenet.json
+	ixMu    sync.RWMutex     // cfg.Indexers : liste remplacée d'un bloc, jamais modifiée sur place
+	pollNow chan struct{}    // veille demandée tout de suite (indexeur ajouté ou réactivé)
 	texts   chan string
 
 	// Suivi pour l'interface web (view).
@@ -227,6 +229,8 @@ func configureUsenet(cfg config, dataDir string) {
 		polls: map[string]usenetPoll{},
 		want:  make(chan gateKey, 256),
 		texts: make(chan string, 32),
+
+		pollNow: make(chan struct{}, 1),
 	}
 	// Moteur de lecture directe toujours prêt : des serveurs ajoutés depuis l'interface servent
 	// sans redémarrage. Sans serveur actif, les NZB vont à InfiniDysk.
@@ -449,9 +453,17 @@ func (s *usenetSvc) pruneLocked() {
 	}
 }
 
+// indexers : liste courante, à ne pas modifier (ixMu ne protège que ce champ : appel possible avec
+// ou sans s.mu).
+func (s *usenetSvc) indexers() []usenetIndexer {
+	s.ixMu.RLock()
+	defer s.ixMu.RUnlock()
+	return s.cfg.Indexers
+}
+
 func (s *usenetSvc) activeIndexers() []usenetIndexer {
 	var out []usenetIndexer
-	for _, ix := range s.cfg.Indexers {
+	for _, ix := range s.indexers() {
 		if !ix.Disabled {
 			out = append(out, ix)
 		}
@@ -459,21 +471,16 @@ func (s *usenetSvc) activeIndexers() []usenetIndexer {
 	return out
 }
 
-// usableLocked retire les releases d'un indexeur coupé dont le NZB n'est pas déjà là.
+// usableLocked retire les releases d'un indexeur coupé ou supprimé dont le NZB n'est pas déjà là.
 func (s *usenetSvc) usableLocked(rs []*usenetRef) []*usenetRef {
-	off := map[string]bool{}
-	for _, ix := range s.cfg.Indexers {
-		if ix.Disabled {
-			off[ix.Name] = true
-		}
-	}
-	if len(off) == 0 {
-		return rs
+	on := map[string]bool{}
+	for _, ix := range s.activeIndexers() {
+		on[ix.Name] = true
 	}
 	native := s.nativeLocked()
 	var out []*usenetRef
 	for _, r := range rs {
-		if job := s.st.Jobs[r.key()]; !off[r.Indexer] || job != nil && job.Native == native {
+		if job := s.st.Jobs[r.key()]; on[r.Indexer] || job != nil && job.Native == native {
 			out = append(out, r)
 		}
 	}
@@ -685,8 +692,21 @@ type nzbFeed struct {
 
 var errBudget = errors.New("budget quotidien de l'indexeur atteint")
 
-// query interroge un indexeur (une requête comptée dans son budget).
+// errCut : traité comme un budget épuisé (passage suivant, sans bruit dans le journal).
+var errCut = fmt.Errorf("indexeur coupé (%w)", errBudget)
+
+// query interroge un indexeur actif, avec ses réglages du moment : une veille en cours s'arrête dès
+// qu'il est coupé ou supprimé.
 func (s *usenetSvc) query(ctx context.Context, ix usenetIndexer, params url.Values) ([]nzbItem, error) {
+	cur, ok := s.indexer(ix.Name)
+	if !ok {
+		return nil, errCut
+	}
+	return s.ask(ctx, cur, params)
+}
+
+// ask envoie une requête (comptée dans le budget de l'indexeur).
+func (s *usenetSvc) ask(ctx context.Context, ix usenetIndexer, params url.Values) ([]nzbItem, error) {
 	if !s.spend(ix.Name, "req", ix.DailyRequests) {
 		return nil, errBudget
 	}
@@ -879,7 +899,10 @@ func (s *usenetSvc) pollLoop() {
 			}
 		}
 		s.save()
-		<-tick.C
+		select {
+		case <-tick.C:
+		case <-s.pollNow:
+		}
 	}
 }
 
@@ -1575,7 +1598,7 @@ func (s *usenetSvc) view() usenetView {
 			perIx[r.Indexer]++
 		}
 	}
-	for _, ix := range s.cfg.Indexers {
+	for _, ix := range s.indexers() {
 		iv := usenetIndexerView{Name: ix.Name, Disabled: ix.Disabled, Refs: perIx[ix.Name], Requests: s.st.Budget[day+ix.Name+"|req"], ReqLimit: ix.DailyRequests,
 			Grabs: s.st.Budget[day+ix.Name+"|nzb"], GrabLimit: ix.DailyGrabs,
 			Movies: s.polls[ix.Name+"|films"], Shows: s.polls[ix.Name+"|séries"]}

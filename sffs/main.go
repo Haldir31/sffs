@@ -1572,7 +1572,15 @@ func forgetTree(in *fs.Inode) int {
 // reloadLoop relit toute la base StreamFusion à intervalle régulier (filet de sécurité de la
 // surveillance : sources supprimées, rapprochements TMDB tardifs…) sans démonter.
 func (n *rootNode) reloadLoop(every time.Duration, silo *siloNotifier) {
-	for range time.Tick(every) {
+	var tick <-chan time.Time // SFFS_RELOAD=0 : seulement sur demande
+	if every > 0 {
+		tick = time.Tick(every)
+	}
+	for {
+		select {
+		case <-tick:
+		case <-catalogReload: // indexeur coupé, réactivé ou supprimé
+		}
 		ctx := context.Background()
 		t0 := time.Now()
 		movies, shows, err := loadAll(ctx, n.st.cfg)
@@ -1949,9 +1957,7 @@ func main() {
 	go valid.loop()
 	silo := newSiloNotifier(wc)
 	st.silo = silo
-	if cfg.reload > 0 {
-		go root.reloadLoop(cfg.reload, silo)
-	}
+	go root.reloadLoop(cfg.reload, silo)
 	if wc.every > 0 {
 		go root.watchLoop(wc, wm, fps, silo)
 	}
