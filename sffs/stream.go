@@ -38,7 +38,7 @@ const (
 )
 
 var (
-	stallTimeout = 15 * time.Second // variable pour les tests
+	stallTimeout = 15 * time.Second
 
 	errStalled  = errors.New("flux bloqué (aucun octet reçu)")
 	errCanceled = errors.New("lecture anticipée annulée")
@@ -47,9 +47,17 @@ var (
 
 // streamTuning : réglages (SFFS_CACHE_MB, SFFS_READAHEAD_MB, SFFS_CONNS).
 type streamTuning struct {
-	cacheBytes int64 // plafond mémoire des blocs non épinglés, tous fichiers confondus
-	ahead      int64 // blocs lus d'avance
-	conns      int   // requêtes simultanées par fichier
+	cacheBytes int64         // plafond mémoire des blocs non épinglés, tous fichiers confondus
+	ahead      int64         // blocs lus d'avance
+	conns      int           // requêtes simultanées par fichier
+	stall      time.Duration // vide : stallTimeout (raccourci dans les tests)
+}
+
+func (t streamTuning) stallAfter() time.Duration {
+	if t.stall > 0 {
+		return t.stall
+	}
+	return stallTimeout
 }
 
 func envInt(name string, def int) int {
@@ -369,7 +377,7 @@ func (f *remoteFile) fetch(ctx context.Context, r *run, bs []*block) {
 	}
 	defer body.Close()
 	// Garde anti-blocage : une réponse muette pendant stallTimeout est fermée.
-	stall := time.AfterFunc(stallTimeout, func() { body.Close() })
+	stall := time.AfterFunc(f.sf.tune.stallAfter(), func() { body.Close() })
 	defer stall.Stop()
 	for next < len(bs) {
 		b := bs[next]
@@ -380,7 +388,7 @@ func (f *remoteFile) fetch(ctx context.Context, r *run, bs []*block) {
 			continue
 		}
 		buf := make([]byte, n)
-		got, err := readFullStall(body, buf, stall)
+		got, err := readFullStall(body, buf, stall, f.sf.tune.stallAfter())
 		if err != nil {
 			// Flux coupé ou muet (fermé par la garde) : les blocs restants sont rendus en
 			// errStalled par le defer, et redemandés par qui les attend.
@@ -395,13 +403,13 @@ func (f *remoteFile) fetch(ctx context.Context, r *run, bs []*block) {
 }
 
 // readFullStall lit len(buf) octets en réarmant la garde anti-blocage à chaque arrivée.
-func readFullStall(r io.Reader, buf []byte, stall *time.Timer) (int, error) {
+func readFullStall(r io.Reader, buf []byte, stall *time.Timer, after time.Duration) (int, error) {
 	got := 0
 	for got < len(buf) {
 		n, err := r.Read(buf[got:])
 		if n > 0 {
 			got += n
-			stall.Reset(stallTimeout)
+			stall.Reset(after)
 		}
 		if err != nil {
 			if got == len(buf) {

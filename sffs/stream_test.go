@@ -211,11 +211,10 @@ func TestStreamUnderestimatedSizeLearnedFromContentRange(t *testing.T) {
 }
 
 func TestStreamStalledResponseIsRetried(t *testing.T) {
-	old := stallTimeout
-	stallTimeout = 300 * time.Millisecond
-	defer func() { stallTimeout = old }()
+	tune := testTune
+	tune.stall = 300 * time.Millisecond
 	const size = 4 * blockSize
-	tf := newTestFile(t, size, size, testTune)
+	tf := newTestFile(t, size, size, tune)
 	tf.d.stallAt.Store(blockSize + 10)
 	t0 := time.Now()
 	if !bytes.Equal(tf.read(t, 0, size, false), tf.d.data) {
