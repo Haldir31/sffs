@@ -52,7 +52,7 @@
    La taille annoncée (release moins ~5 % de parité) est corrigée à l'armement et retenue. Budgets
    quotidiens par indexeur (requêtes, NZB), plafond de NZB sur 10 minutes ; une release dont le NZB ou
    l'import échoue est retenue comme morte (`user.sf.cached` = 0, Silo passe à une autre version).
-   Réglages et secrets dans `SFFS_USENET_CONFIG` (0600), base dans `SFFS_USENET_STATE` (0600, les liens Les indexeurs se gèrent aussi dans l'interface (onglet Usenet) : ajout, test, coupure, limites, sans redémarrer |
+   Réglages et secrets dans `SFFS_USENET_CONFIG` (0600), base dans `SFFS_USENET_STATE` (0600, les liens
    des NZB portent un jeton). Exemple : `docs/usenet.example.json`. `show_usenet_titles` : nouveautés présentées d'office (voir « Demandes de Silo »).
 7. **Mises à jour.** Chaque minute (`SFFS_WATCH`), sffs cherche les sources ajoutées ou modifiées dans
    StreamFusion, recharge seulement les titres concernés et met à jour l'arborescence **sans démonter**. Il
@@ -109,7 +109,7 @@
 | `SFFS_TMDB` | Limiter aux films listés (IDs TMDB, tests) | tous |
 | `SFFS_SERIES` | Exposer aussi les séries | `0` |
 | `SFFS_USENET` | `1` : releases Usenet des indexeurs, NZB pris à la lecture et lu par InfiniDysk | `0` |
-| `SFFS_USENET_CONFIG` | Réglages Usenet (indexeurs, budgets, InfiniDysk), fichier 0600. `"disabled": true` sur un indexeur le coupe : plus aucune requête vers lui, ses releases non lues ne sont plus présentées, ses références sont gardées | `<données>/usenet.json` Les indexeurs se gèrent aussi dans l'interface (onglet Usenet) : ajout, test, coupure, limites, sans redémarrer |
+| `SFFS_USENET_CONFIG` | Réglages Usenet (indexeurs, budgets, InfiniDysk), fichier 0600. `"disabled": true` sur un indexeur le coupe : plus aucune requête vers lui, ses releases non lues ne sont plus présentées, ses références sont gardées. Se gèrent aussi dans l'interface (onglet Usenet), sans redémarrer | `<données>/usenet.json` |
 | `SFFS_USENET_STATE` | Base des références Usenet et des releases confiées à InfiniDysk | `<données>/usenet-state.json` |
 | `SFFS_SERIES_PER_QUALITY` | Versions par qualité et par épisode (`0` = pas de limite) | `2` |
 | `SFFS_REMUX` | `0` : écarter les REMUX (et ne plus en garder d'office) | `1` |
