@@ -261,7 +261,60 @@ func (it nzbItem) series() bool {
 	case cat >= 2000 && cat < 3000:
 		return false
 	}
-	return looksLikeEpisode(it.Title)
+	return looksLikeEpisode(it.Title) || reSeriesCat.MatchString(it.Category)
+}
+
+var reSeriesCat = regexp.MustCompile(`(?i)^\s*(s[ée]ries?|tv)\b`)
+
+// reNotVideo : catégories en toutes lettres sans film ni série (un jeu peut porter le nom d'un film).
+var reNotVideo = regexp.MustCompile(`(?i)\b(jeux?|games?|consoles?|musiques?|music|audio|mp3|flac|e-?books?|livres?|books?|bds?|comics|mangas?|magazines?|journaux|presse|logiciels?|softwares?|apps?|applications?|0day|xxx|adultes?|formations?)\b`)
+
+func (it nzbItem) notVideo() bool {
+	c := firstNonEmpty(it.attr("category"), it.Category)
+	if n := attrInt(c); n >= 1000 {
+		return n < 2000 || n >= 3000 && n < 5000 || n >= 6000 && n < 8000
+	}
+	return reNotVideo.MatchString(c)
+}
+
+var (
+	reWorkRelease = regexp.MustCompile(`^(.+?) \(((?:19|20)\d{2})\) [—–] (\S.*)$`)
+	reTags        = regexp.MustCompile(`<[^>]*>`)
+	reAudio       = regexp.MustCompile(`(?i)(?:audio|langues?|languages?)\s*:\s*([^·|\n]+)`)
+)
+
+// tidy sépare « [NZB] Titre (Année) — release » (Elysium) et lit les langues de la description.
+func (it *nzbItem) tidy() {
+	it.Title = strings.TrimSpace(it.Title)
+	if m := reWorkRelease.FindStringSubmatch(reLeadingTag.ReplaceAllString(it.Title, "")); m != nil {
+		it.workTitle, it.workYear, it.Title = m[1], attrInt(m[2]), m[3]
+	}
+	it.Title = strings.TrimSuffix(it.Title, ".nzb")
+	desc := strings.TrimSpace(reTags.ReplaceAllString(it.Description, ""))
+	if m := reAudio.FindStringSubmatch(desc); m != nil && it.attr("language") == "" {
+		it.Attrs = append(it.Attrs, nzbAttr{Name: "language", Value: strings.TrimSpace(m[1])})
+	}
+	it.Description = desc
+}
+
+// sameReleaseLocked : release déjà donnée par un autre indexeur actif du même site (son API et son
+// flux) ; la garder deux fois montrerait deux versions identiques.
+func (s *usenetSvc) sameReleaseLocked(r *usenetRef) bool {
+	bare := func(n string) string {
+		if e := pathExt(n); videoExt[strings.ToLower(e)] {
+			n = strings.TrimSuffix(n, e)
+		}
+		return n
+	}
+	for _, o := range s.byKey[gateKey{series: r.Series, tmdb: r.TMDB}] {
+		if o.Indexer == r.Indexer || !strings.EqualFold(bare(o.Name), bare(r.Name)) || siteOf(o.Link) != siteOf(r.Link) {
+			continue
+		}
+		if _, on := s.indexer(o.Indexer); on {
+			return true
+		}
+	}
+	return false
 }
 
 const feedLookups = 60 // titres cherchés sur TMDB par passage ; la suite au passage suivant
@@ -277,6 +330,9 @@ func (s *usenetSvc) identify(ctx context.Context, it *nzbItem, left *int) (feedM
 		imdb = "tt" + imdb
 	}
 	title, year := releaseTitle(it.Title, series)
+	if it.workTitle != "" { // titre donné par le site, plus sûr que le nom de la release
+		title, year = it.workTitle, it.workYear
+	}
 	key := fmt.Sprintf("%s|%s|%d", kindName(series), fold(title), year)
 	if attrInt(imdb) > 0 {
 		key = kindName(series) + "|" + imdb
@@ -401,6 +457,10 @@ func (s *usenetSvc) readFeed(ctx context.Context, ix usenetIndexer) ([]nzbItem, 
 func (s *usenetSvc) feedItems(items []nzbItem) (nzbs []nzbItem, torrents, cut int) {
 	off := cutSites(s.indexers())
 	for _, it := range items {
+		if it.notVideo() {
+			continue
+		}
+		it.tidy()
 		u, err := url.Parse(it.link())
 		switch {
 		case it.torrent():
@@ -409,7 +469,6 @@ func (s *usenetSvc) feedItems(items []nzbItem) (nzbs []nzbItem, torrents, cut in
 		case off[siteOf(it.link())] != "":
 			cut++
 		default:
-			it.Title = strings.TrimSuffix(strings.TrimSpace(it.Title), ".nzb")
 			for _, layout := range []string{time.RFC1123, time.RFC3339, "Mon, 2 Jan 2006 15:04:05 -0700", "Mon, 2 Jan 2006 15:04:05 MST"} {
 				if t, err := time.Parse(layout, strings.TrimSpace(it.PubDate)); err == nil {
 					it.PubDate = t.UTC().Format(time.RFC1123Z)
@@ -417,6 +476,9 @@ func (s *usenetSvc) feedItems(items []nzbItem) (nzbs []nzbItem, torrents, cut in
 				}
 			}
 			it.Enclosure.Length = feedSize(it)
+			if it.workTitle != "" { // refOf y lit le titre de l'œuvre
+				it.Description = fmt.Sprintf("%s (%d)", it.workTitle, it.workYear)
+			}
 			nzbs = append(nzbs, it)
 		}
 	}

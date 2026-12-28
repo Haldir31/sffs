@@ -694,6 +694,9 @@ type nzbItem struct {
 		Type   string `xml:"type,attr"`
 	} `xml:"enclosure"`
 	Attrs []nzbAttr `xml:"attr"`
+
+	workTitle string // flux « Titre (Année) — release » (usenet_rss.go)
+	workYear  int
 }
 
 type nzbFeed struct {
@@ -871,6 +874,9 @@ func (s *usenetSvc) add(ix usenetIndexer, items []nzbItem, series bool) (fresh i
 	for _, it := range items {
 		r := s.refOf(ix, it, series)
 		if r == nil {
+			continue
+		}
+		if s.sameReleaseLocked(r) {
 			continue
 		}
 		if s.indexLocked(r) {

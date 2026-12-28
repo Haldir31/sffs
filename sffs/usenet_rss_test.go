@@ -152,6 +152,61 @@ func TestFeed(t *testing.T) {
 	}
 }
 
+// Format d'Elysium : titre du site, langues dans la description, jeux écartés, pas de doublon avec l'API.
+func TestFeedSiteFormat(t *testing.T) {
+	var asked []string
+	tmdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Query().Get("query"))
+		fmt.Fprint(w, `{"results":[{"id":5,"title":"Dans le secret des dauphins","release_date":"2026-01-01"},{"id":6,"name":"NCIS : Origins","first_air_date":"2024-10-14"}]}`)
+	}))
+	defer tmdb.Close()
+	api := ixForm("API", "https://site.test/api", "k")
+	s := ixSvc(t, api, usenetIndexer{Name: "Flux", Kind: kindRSS, URL: "https://site.test/rss/k", DailyRequests: 10, DailyGrabs: 5})
+	s.sffs.tmdbKey, s.tmdb = "k", tmdbFinder{base: tmdb.URL, key: "k", http: http.DefaultClient}
+	mk := func(title, cat, id string) nzbItem {
+		it := nzbItem{Title: title, Category: cat, GUID: id, Link: "https://site.test/dl/" + id, Description: "<strong>Qualité</strong> : WEB · <strong>Audio</strong> : TrueFrench, Japanese · <strong>Taille</strong> : 673 MB"}
+		return it
+	}
+	in := []nzbItem{
+		mk("[NZB] Dans le secret des dauphins (2026) — Dolphins.My.Close.Encounters.2026.DOC.1080p.WEB.H265-GL0P.mkv", "Films", "1"),
+		mk("[NZB] NCIS : Origins (2024) — NCIS.Origins.S02E10.1080p.WEB.H264-BraD.mkv", "Séries", "2"),
+		mk("[NZB] Adam's Venture (2016) — Adams Venture[v0][ENG]", "Jeux", "3"),
+	}
+	nzbs, _, _ := s.feedItems(in)
+	if len(nzbs) != 2 {
+		t.Fatalf("%d entrées", len(nzbs))
+	}
+	if !(nzbItem{Title: "Feuilleton.S01E2368.1080p", Category: "Séries"}).series() || (nzbItem{Title: "Film.2020", Category: "Films"}).series() {
+		t.Fatal("catégorie en toutes lettres")
+	}
+	left := 9
+	for i, want := range []int64{5, 6} {
+		it := nzbs[i]
+		if m, err := s.identify(context.Background(), &it, &left); err != nil || m.ID != want {
+			t.Fatalf("%s : %+v %v", it.Title, m, err)
+		}
+		flux, _ := s.indexer("Flux")
+		if n, _ := s.add(flux, []nzbItem{it}, it.series()); n != 1 {
+			t.Fatalf("%s pas ajoutée", it.Title)
+		}
+		// La même par l'API, sans extension : pas de seconde version.
+		it.GUID, it.Title = "api-"+it.GUID, strings.TrimSuffix(it.Title, ".mkv")
+		if n, _ := s.add(api, []nzbItem{it}, it.series()); n != 0 {
+			t.Fatalf("%s en double", it.Title)
+		}
+	}
+	r := s.byKey[gateKey{tmdb: 5}][0]
+	if r.Title != "Dans le secret des dauphins" || r.Year != 2026 || r.Langs != "TrueFrench, Japanese" || r.Size < 700<<20*95/100 && r.Size < 673<<20 {
+		t.Fatalf("%+v", r)
+	}
+	if e := s.byKey[gateKey{series: true, tmdb: 6}][0]; e.Season != 2 || e.Episode != 10 {
+		t.Fatalf("%+v", e)
+	}
+	if asked[0] != "Dans le secret des dauphins" {
+		t.Fatal(asked)
+	}
+}
+
 // Le flux d'un site coupé est refusé, à l'enregistrement comme au test.
 func TestFeedOfCutSite(t *testing.T) {
 	cut := ixForm("X", "https://api.site.test/api", "k")
