@@ -302,8 +302,9 @@ function renderStatus(s) {
   renderLive();
   const c = s.counters, rt = s.runtime, cat = s.catalog;
   const ph = $("phase");
-  ph.textContent = s.phase === "monté" ? "En service" : "Chargement du catalogue…";
-  ph.className = "badge " + (s.phase === "monté" ? "ok" : "warn");
+  const ready = s.phase !== "chargement"; // « monté », ou « service HTTP local » sans FUSE
+  ph.textContent = ready ? "En service" : "Chargement du catalogue…";
+  ph.className = "badge " + (ready ? "ok" : "warn");
 
   const day = plays.filter((p) => now - new Date(p.at) < 86400e3);
   const ok = day.filter((p) => ["cache", "substitution", "community"].includes(p.status)).length;
