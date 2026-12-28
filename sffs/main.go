@@ -1078,10 +1078,19 @@ func (r *resolver) resolveOne(ctx context.Context, v *version, fresh bool) (stri
 	r.mu.Unlock()
 
 	// Release Usenet : NZB confié à InfiniDysk, lu par son WebDAV (usenet.go).
-	if isUsenet(v) {
+	if isUsenet(v) && r.subOf(v) == nil {
+		if len(v.spares) > 0 && r.usenetDown(v) { // la réserve est choisie au prochain contrôle
+			return "", errNotCached
+		}
 		t0 := time.Now()
 		u, err := usenet.resolve(ctx, v)
 		if err != nil {
+			if len(v.spares) > 0 && ctx.Err() == nil {
+				r.mu.Lock()
+				r.alkoDown[v.infoHash] = time.Now()
+				r.mu.Unlock()
+				log.Printf("Usenet indisponible : %s %q (%v), fichier des Alkodiques cherché", v.id, v.name, redactErr(err))
+			}
 			return "", err
 		}
 		stats.playStatus(v.id, "cache", "", "")
@@ -1692,8 +1701,8 @@ func (f *fileNode) learnSize(ctx context.Context, tail bool) {
 	rf := f.remote(cctx, false)
 	if err := rf.prefetch(cctx, tail); err != nil {
 		log.Printf("taille %s : %v", f.v.id, redactErr(err))
-		// Fichier des Alkodiques mis de côté pendant cet essai : on recommence avec sa remplaçante.
-		if !isAlko(f.v) || !f.st.res.isAlkoDown(f.v) || f.st.res.substituted(f.v) {
+		// Source mise de côté pendant cet essai : on recommence avec sa remplaçante.
+		if !f.st.res.sourceDown(f.v) || f.st.res.substituted(f.v) {
 			return
 		}
 		rf = f.remote(cctx, false)

@@ -67,6 +67,9 @@ type usenetIndexer struct {
 	BackfillPages int    `json:"backfill_pages"` // pages anciennes lues par jour et par type
 	MovieID       string `json:"movie_id"`       // paramètre de recherche d'un film : tmdbid ou imdbid
 	TVID          string `json:"tv_id"`          // d'une série : tmdbid ou imdbid
+	// Coupé : plus aucune requête vers lui, et seules ses releases déjà lues restent présentées.
+	// Ses références sont gardées : le remettre suffit à les retrouver.
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 type infiniDyskConfig struct {
@@ -245,7 +248,11 @@ func configureUsenet(cfg config, dataDir string) {
 	usenet = s
 	names := make([]string, 0, len(uc.Indexers))
 	for _, ix := range uc.Indexers {
-		names = append(names, ix.Name)
+		name := ix.Name
+		if ix.Disabled {
+			name += " (coupé)"
+		}
+		names = append(names, name)
 	}
 	log.Printf("usenet : %d références, %d releases déjà lues, indexeurs %s", len(s.refs), len(s.st.Jobs), strings.Join(names, ", "))
 	go s.pollLoop()
@@ -442,6 +449,37 @@ func (s *usenetSvc) pruneLocked() {
 	}
 }
 
+func (s *usenetSvc) activeIndexers() []usenetIndexer {
+	var out []usenetIndexer
+	for _, ix := range s.cfg.Indexers {
+		if !ix.Disabled {
+			out = append(out, ix)
+		}
+	}
+	return out
+}
+
+// usableLocked retire les releases d'un indexeur coupé dont le NZB n'est pas déjà là.
+func (s *usenetSvc) usableLocked(rs []*usenetRef) []*usenetRef {
+	off := map[string]bool{}
+	for _, ix := range s.cfg.Indexers {
+		if ix.Disabled {
+			off[ix.Name] = true
+		}
+	}
+	if len(off) == 0 {
+		return rs
+	}
+	native := s.nativeLocked()
+	var out []*usenetRef
+	for _, r := range rs {
+		if job := s.st.Jobs[r.key()]; !off[r.Indexer] || job != nil && job.Native == native {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // roomForQueue : chaque indexeur a encore plus de la moitié de ses requêtes du jour. La file
 // des demandes (requests.go) ne cherche qu'à cette condition, pour laisser la veille et les
 // recherches interactives passer.
@@ -452,7 +490,7 @@ func (s *usenetSvc) roomForQueue() bool {
 	day := time.Now().UTC().Format("2006-01-02") + "|"
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, ix := range s.cfg.Indexers {
+	for _, ix := range s.activeIndexers() {
 		if s.st.Budget[day+ix.Name+"|req"]*2 >= ix.DailyRequests {
 			return false
 		}
@@ -501,14 +539,17 @@ func (s *usenetSvc) refsOf(series bool, ids []int64) map[int64][]*usenetRef {
 	defer s.mu.Unlock()
 	if len(ids) > 0 {
 		for _, id := range ids {
-			if rs := s.byKey[gateKey{series: series, tmdb: id}]; len(rs) > 0 {
+			if rs := s.usableLocked(s.byKey[gateKey{series: series, tmdb: id}]); len(rs) > 0 {
 				out[id] = sortedRefs(rs)
 			}
 		}
 		return out
 	}
 	for k, rs := range s.byKey {
-		if k.series == series {
+		if k.series != series {
+			continue
+		}
+		if rs = s.usableLocked(rs); len(rs) > 0 {
 			out[k.tmdb] = sortedRefs(rs)
 		}
 	}
@@ -824,7 +865,7 @@ func (s *usenetSvc) pollLoop() {
 	tick := time.NewTicker(time.Duration(s.cfg.PollMinutes) * time.Minute)
 	defer tick.Stop()
 	for {
-		for _, ix := range s.cfg.Indexers {
+		for _, ix := range s.activeIndexers() {
 			for _, series := range []bool{false, true} {
 				cats := ix.MovieCats
 				if series {
@@ -1004,7 +1045,7 @@ func (s *usenetSvc) searchTitleWithin(k gateKey, within time.Duration) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	total := 0
-	for _, ix := range s.cfg.Indexers {
+	for _, ix := range s.activeIndexers() {
 		cats, param, t := ix.MovieCats, ix.MovieID, "movie"
 		if k.series {
 			cats, param, t = ix.TVCats, ix.TVID, "tvsearch"
@@ -1086,7 +1127,7 @@ func (s *usenetSvc) searchFree(q string) {
 	defer cancel()
 	var order []gateKey
 	seen := map[gateKey]bool{}
-	for _, ix := range s.cfg.Indexers {
+	for _, ix := range s.activeIndexers() {
 		cats := strings.Trim(ix.MovieCats+","+ix.TVCats, ",")
 		items, err := s.query(ctx, ix, url.Values{"t": {"search"}, "q": {q}, "cat": {cats}, "limit": {"100"}})
 		if err != nil {
@@ -1243,7 +1284,7 @@ func (s *usenetSvc) resolveKey(ctx context.Context, key string, season, episode 
 }
 
 func (s *usenetSvc) indexer(name string) (usenetIndexer, bool) {
-	for _, ix := range s.cfg.Indexers {
+	for _, ix := range s.activeIndexers() {
 		if ix.Name == name {
 			return ix, true
 		}
@@ -1494,6 +1535,7 @@ type usenetIndexerView struct {
 	Movies    usenetPoll `json:"movies"`
 	Shows     usenetPoll `json:"shows"`
 	Backfill  string     `json:"backfill"`
+	Disabled  bool       `json:"disabled"`
 }
 
 type usenetView struct {
@@ -1534,7 +1576,7 @@ func (s *usenetSvc) view() usenetView {
 		}
 	}
 	for _, ix := range s.cfg.Indexers {
-		iv := usenetIndexerView{Name: ix.Name, Refs: perIx[ix.Name], Requests: s.st.Budget[day+ix.Name+"|req"], ReqLimit: ix.DailyRequests,
+		iv := usenetIndexerView{Name: ix.Name, Disabled: ix.Disabled, Refs: perIx[ix.Name], Requests: s.st.Budget[day+ix.Name+"|req"], ReqLimit: ix.DailyRequests,
 			Grabs: s.st.Budget[day+ix.Name+"|nzb"], GrabLimit: ix.DailyGrabs,
 			Movies: s.polls[ix.Name+"|films"], Shows: s.polls[ix.Name+"|séries"]}
 		var parts []string
@@ -1572,7 +1614,7 @@ func (s *usenetSvc) substitute(ctx context.Context, v *version) *streamSrc {
 
 func (s *usenetSvc) bestFor(k gateKey, v *version) *streamSrc {
 	s.mu.Lock()
-	refs := append([]*usenetRef(nil), s.byKey[k]...)
+	refs := append([]*usenetRef(nil), s.usableLocked(s.byKey[k])...)
 	s.mu.Unlock()
 	order := map[string]int{}
 	for i, b := range fallbackBuckets[v.bucket] {

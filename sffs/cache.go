@@ -164,6 +164,17 @@ func (r *resolver) isAlkoDown(v *version) bool {
 	return ok
 }
 
+// usenetDown : release Usenet morte, ou dont le NZB vient d'être refusé (même mise de côté que
+// pour les Alkodiques).
+func (r *resolver) usenetDown(v *version) bool {
+	return isUsenet(v) && (r.isAlkoDown(v) || !usenet.playable(v))
+}
+
+// sourceDown : la source d'origine de v est mise de côté.
+func (r *resolver) sourceDown(v *version) bool {
+	return isAlko(v) && r.isAlkoDown(v) || r.usenetDown(v)
+}
+
 func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 	alkoDown := isAlko(v) && r.isAlkoDown(v)
 	if isAlko(v) && !alkoDown { // stocké chez AllDebrid : toujours lisible
@@ -177,7 +188,7 @@ func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 		stats.playStatus(v.id, "cache", "", "")
 		return true
 	}
-	if alkoDown && len(v.spares) > 0 { // un autre fichier des Alkodiques du même titre (alko.go)
+	if (alkoDown || r.usenetDown(v)) && len(v.spares) > 0 { // un autre fichier des Alkodiques du même titre (alko.go)
 		r.mu.Lock()
 		ok := r.useAlkoSpare(v)
 		r.mu.Unlock()
@@ -186,6 +197,13 @@ func (r *resolver) cachedDebrid(ctx context.Context, v *version) bool {
 		}
 	}
 	if isUsenet(v) { // lu à la demande par InfiniDysk, sauf release retenue comme morte
+		r.mu.Lock()
+		if v.sub != nil { // réserve qui ne sert plus : retour à la release
+			v.sub = nil
+			v.size, v.sizeExact = v.origSize, v.origExact
+			delete(r.cache, v.id)
+		}
+		r.mu.Unlock()
 		ok := usenet.playable(v)
 		if !ok {
 			stats.playStatus(v.id, "uncached", "", "")

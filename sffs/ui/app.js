@@ -418,7 +418,7 @@ function renderUsenet(d, now) {
       ["Recherches texte du jour", `${num(u.searches_today)} / ${num(u.searches_limit)}`],
       ["Nouveautés présentées d'office", u.show_titles ? badge("oui", "ok") : "non (débloquées à la demande)"],
     ]);
-    $("usenet-indexers").innerHTML = (u.indexers || []).map((ix) => `<tr><td>${esc(ix.name)}</td>
+    $("usenet-indexers").innerHTML = (u.indexers || []).map((ix) => `<tr><td>${esc(ix.name)}${ix.disabled ? " " + badge("coupé", "warn") : ""}</td>
       <td class="num">${num(ix.refs)}</td><td class="num">${num(ix.requests)} / ${num(ix.requests_limit)}</td>
       <td class="num">${num(ix.grabs)} / ${num(ix.grabs_limit)}</td>
       <td>${pollCell(ix.movies, now)}</td><td>${pollCell(ix.shows, now)}</td><td class="small">${esc(ix.backfill || "–")}</td></tr>`).join("");

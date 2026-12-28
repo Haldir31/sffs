@@ -26,6 +26,13 @@ func (s *usenetSvc) native() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.nativeLocked()
+}
+
+func (s *usenetSvc) nativeLocked() bool {
+	if s.engine == nil {
+		return false
+	}
 	for _, p := range s.cfg.Providers {
 		if !p.Disabled {
 			return true

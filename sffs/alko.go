@@ -270,24 +270,29 @@ func mergeSameFile(vs []*version) []*version {
 
 // attachAlkoSpares donne aux versions des Alkodiques présentées les fichiers des Alkodiques
 // que la sélection a écartés (quota par qualité, 720p) : des remplaçants déjà stockés chez
-// AllDebrid, essayés avant StreamFusion et Usenet (useAlkoSpare).
+// AllDebrid, essayés avant StreamFusion et Usenet (useAlkoSpare). Une version Usenet reçoit
+// tous les fichiers des Alkodiques du titre, pour le cas où son NZB est refusé.
 func attachAlkoSpares(all, shown []*version) {
 	in := map[*version]bool{}
 	for _, v := range shown {
 		in[v] = true
 	}
-	var spares []*version
+	var spares, alko []*version
 	for _, v := range all {
-		if isAlko(v) && !in[v] {
+		if !isAlko(v) {
+			continue
+		}
+		alko = append(alko, v)
+		if !in[v] {
 			spares = append(spares, v)
 		}
 	}
-	if len(spares) == 0 {
-		return
-	}
 	for _, v := range shown {
-		if isAlko(v) {
+		switch {
+		case isAlko(v):
 			v.spares = spares
+		case isUsenet(v):
+			v.spares = alko
 		}
 	}
 }
@@ -323,13 +328,13 @@ func (r *resolver) useAlkoSpare(v *version) bool {
 		if best == nil {
 			continue
 		}
-		src := &streamSrc{hash: best.infoHash, instant: true, bucket: b, file: best.name, remux: best.remux,
+		src := &streamSrc{hash: best.infoHash, instant: true, bucket: best.bucket, file: best.name, remux: best.remux,
 			size: int64(best.size), path: "/playback/" + r.cfg.streamCfg + "/alko/" + strings.TrimPrefix(best.infoHash, alkoPrefix)}
 		v.sub = src
 		v.sizeExact = false // taille réelle apprise à l'armement
 		delete(r.cache, v.id)
-		log.Printf("substitution %s %q -> réserve Alkodiques %q (%s)", v.id, v.name, best.name, b)
-		stats.playStatus(v.id, "substitution", best.name, b, best.infoHash)
+		log.Printf("substitution %s %q -> réserve Alkodiques %q (%s)", v.id, v.name, best.name, best.bucket)
+		stats.playStatus(v.id, "substitution", best.name, best.bucket, best.infoHash)
 		return true
 	}
 	return false
