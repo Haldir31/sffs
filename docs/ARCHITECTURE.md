@@ -165,6 +165,7 @@ Le service de lecture est fixé sur AllDebrid (`"service":"AD"` dans `playbackUR
 | 0008 | Test d'affichage de la filmographie |
 | 0009 | Recherche sur d'autres serveurs Silo, reliés par code et propres à chaque compte ; accès chiffrés en base (table `sffs_linked_servers`) |
 | 0010 | Fiche d'un titre : bouton « Autres serveurs » avec leurs versions |
+| 0011 | Page d'une personne : titres présents sur les autres serveurs reliés |
 
 Comportements des premiers patchs, regroupés dans 0001 :
 

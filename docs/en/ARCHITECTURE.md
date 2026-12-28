@@ -136,6 +136,7 @@ The playback service is fixed to AllDebrid (`"service":"AD"` in `playbackURL`, `
 | 0008 | Filmography display test |
 | 0009 | Search on other Silo servers, linked by code and private to each account; access tokens encrypted in the database (`sffs_linked_servers`) |
 | 0010 | Title page: "Other servers" button listing their versions |
+| 0011 | Person page: titles available on the linked servers |
 
 Behaviours of the first patches, now grouped in 0001:
 
