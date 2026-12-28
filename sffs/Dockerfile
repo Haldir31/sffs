@@ -5,8 +5,10 @@ FROM golang:1.27 AS build
 ENV GOMAXPROCS=4 GOFLAGS=-p=4 CGO_ENABLED=0 GOTOOLCHAIN=auto
 WORKDIR /src
 COPY go.mod go.sum ./
+COPY third_party ./third_party
 RUN go mod download
 COPY *.go ./
+COPY internal ./internal
 COPY ui ./ui
 RUN go build -trimpath -ldflags="-s -w" -o /sffs .
 
