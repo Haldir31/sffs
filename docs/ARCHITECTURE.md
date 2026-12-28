@@ -109,7 +109,7 @@
 | `SFFS_TMDB` | Limiter aux films listés (IDs TMDB, tests) | tous |
 | `SFFS_SERIES` | Exposer aussi les séries | `0` |
 | `SFFS_USENET` | `1` : releases Usenet des indexeurs, NZB pris à la lecture et lu par InfiniDysk | `0` |
-| `SFFS_USENET_CONFIG` | Réglages Usenet (indexeurs, budgets, InfiniDysk), fichier 0600. `"disabled": true` sur un indexeur le coupe : plus aucune requête vers lui, ses releases non lues ne sont plus présentées, ses références sont gardées. Se gèrent aussi dans l'interface (onglet Usenet), sans redémarrer | `<données>/usenet.json` |
+| `SFFS_USENET_CONFIG` | Réglages Usenet (indexeurs, budgets, InfiniDysk), fichier 0600. `"disabled": true` sur un indexeur le coupe : plus aucune requête vers lui, ses releases non lues ne sont plus présentées, ses références sont gardées. Se gèrent aussi dans l'interface (onglet Usenet), sans redémarrer. `"kind": "rss"` : flux RSS de NZB, seulement lu (jamais cherché) ; sans identifiant TMDB, le titre est reconnu par le nom de la release (titre identique et année), sinon la release est écartée ; torrents ignorés | `<données>/usenet.json` |
 | `SFFS_USENET_STATE` | Base des références Usenet et des releases confiées à InfiniDysk | `<données>/usenet-state.json` |
 | `SFFS_SERIES_PER_QUALITY` | Versions par qualité et par épisode (`0` = pas de limite) | `2` |
 | `SFFS_REMUX` | `0` : écarter les REMUX (et ne plus en garder d'office) | `1` |

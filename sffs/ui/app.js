@@ -740,7 +740,7 @@ function initServers() {
 let ixs = { indexers: [] };
 let ixEdit = null; // position modifiée, -1 pour un ajout
 let ixBusy = false;
-const ixFields = ["name", "url", "movie_cats", "tv_cats", "daily_requests", "daily_grabs", "page", "backfill_pages", "movie_id", "tv_id"];
+const ixFields = ["kind", "name", "url", "movie_cats", "tv_cats", "daily_requests", "daily_grabs", "page", "backfill_pages", "movie_id", "tv_id"];
 const ixNumbers = new Set(["daily_requests", "daily_grabs", "page", "backfill_pages"]);
 
 function renderIndexers() {
@@ -748,11 +748,11 @@ function renderIndexers() {
   const on = list.filter((x) => !x.disabled).length;
   $("ix-mode").textContent = `${on} actif${on > 1 ? "s" : ""} · veille toutes les ${ixs.poll_minutes} min`;
   $("ix-rows").innerHTML = list.length ? list.map((x, i) => `<tr class="${x.disabled ? "off" : ""}">
-      <td><b>${esc(x.name)}</b><span class="host">${esc(x.url)}${x.has_key ? "" : " · sans clé"}</span></td>
+      <td><b>${esc(x.name)}</b>${x.kind === "rss" ? " " + badge("RSS") : ""}<span class="host">${esc(x.url)}${x.has_key ? "" : " · sans clé"}</span></td>
       <td>${x.disabled ? badge("coupé", "warn") : badge("actif", "ok")}</td>
       <td class="num">${num(x.refs)}</td>
       <td class="num">${num(x.requests)} / ${num(x.daily_requests)}</td><td class="num">${num(x.grabs)} / ${num(x.daily_grabs)}</td>
-      <td>${pollCell(x.movies, now)}</td><td>${pollCell(x.shows, now)}</td>
+      ${x.kind === "rss" ? `<td colspan="2">${pollCell(x.movies, now)}${x.movies.unknown ? ` <span class="muted">· ${plural(x.movies.unknown, "titre")} non reconnu${x.movies.unknown > 1 ? "s" : ""}</span>` : ""}</td>` : `<td>${pollCell(x.movies, now)}</td><td>${pollCell(x.shows, now)}</td>`}
       <td class="actions">
         <button type="button" class="ghost" data-ix-toggle="${i}">${x.disabled ? "Réactiver" : "Couper"}</button>
         <button type="button" class="ghost" data-ix-edit="${i}">Modifier</button>
@@ -794,11 +794,13 @@ function formIndexer() {
 function openIndexerForm(i) {
   ixEdit = i;
   const x = i >= 0 ? ixs.indexers[i] : { name: "", url: "", movie_cats: "2000", tv_cats: "5000", daily_requests: 100, daily_grabs: 20,
-    page: 100, backfill_pages: 0, movie_id: "tmdbid", tv_id: "tmdbid", disabled: false };
+    kind: "", page: 100, backfill_pages: 0, movie_id: "tmdbid", tv_id: "tmdbid", disabled: false };
   const f = $("ix-form").elements;
-  for (const k of ixFields) f[k].value = x[k];
+  for (const k of ixFields) f[k].value = x[k] ?? "";
+  f.kind.disabled = i >= 0;
+  syncIndexerKind();
   f.name.readOnly = i >= 0; // ses références portent ce nom
-  f.apikey.value = ""; f.apikey.placeholder = x.has_key ? "inchangée" : ""; f.apikey.required = !x.has_key;
+  f.apikey.value = ""; f.apikey.placeholder = x.has_key ? "inchangée" : ""; f.apikey.required = !x.has_key; // champ désactivé pour un flux
   f.disabled.checked = !!x.disabled;
   $("ix-form-title").textContent = i >= 0 ? `Modifier ${x.name}` : "Ajouter un indexeur";
   $("ix-test-result").textContent = "";
@@ -806,11 +808,33 @@ function openIndexerForm(i) {
   (i >= 0 ? f.url : f.name).focus();
 }
 
+// Champs propres au type : ceux d'une API n'ont pas de sens pour un flux.
+function syncIndexerKind() {
+  const f = $("ix-form").elements, rss = f.kind.value === "rss";
+  for (const l of $("ix-form").querySelectorAll("[data-newznab]")) {
+    l.hidden = rss;
+    for (const el of l.querySelectorAll("input, select")) el.disabled = rss;
+  }
+  $("ix-url-label").textContent = rss ? "Adresse complète du flux" : "Adresse de l'API";
+  f.url.placeholder = rss ? "https://exemple.com/rss?…" : "https://exemple.com/api";
+  $("ix-rss-help").hidden = !rss;
+  $("ix-examples").hidden = true;
+}
+
+// Résultat du test d'un flux : [texte, utilisable].
+function feedResult(r) {
+  if (!r.items) return ["le flux répond, mais il est vide", false];
+  const left = [r.torrents ? `${plural(r.torrents, "torrent")} ignoré${r.torrents > 1 ? "s" : ""}` : "", r.cut ? `${plural(r.cut, "lien")} vers un site coupé` : ""].filter(Boolean).join(", ");
+  if (!r.nzb) return [`aucun NZB sur ${plural(r.items, "entrée")}${left ? ` (${left})` : ""}`, false];
+  return [`${num(r.nzb)} NZB${left ? ` (${left})` : ""} ; ${plural(r.tmdb, "titre")} reconnu${r.tmdb > 1 ? "s" : ""} sur ${num(r.tried)} essayés`, r.tmdb > 0];
+}
+
 function closeIndexerForm() { ixEdit = null; $("ix-form-card").hidden = true; }
 
 function initIndexers() {
   $("ix-add").addEventListener("click", () => openIndexerForm(-1));
   $("ix-cancel").addEventListener("click", closeIndexerForm);
+  $("ix-form").elements.kind.addEventListener("change", syncIndexerKind);
   $("ix-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     if (ixBusy) return;
@@ -822,8 +846,17 @@ function initIndexers() {
   $("ix-test").addEventListener("click", async () => {
     const out = $("ix-test-result");
     out.textContent = "recherche…"; out.className = "small muted";
+    $("ix-examples").hidden = true;
     try {
       const r = await api("/api/usenet/indexers/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(formIndexer()) });
+      if (r.ok && $("ix-form").elements.kind.value === "rss") {
+        const [text, good] = feedResult(r);
+        out.textContent = text; out.className = "small " + (good ? "" : "error");
+        const ex = r.examples || [];
+        $("ix-examples").hidden = !ex.length;
+        $("ix-examples").tBodies[0].innerHTML = ex.map(([a, b]) => `<tr><td class="file">${esc(a)}</td><td>${b ? esc(b) : badge("écarté", "warn")}</td></tr>`).join("");
+        return;
+      }
       const usable = r.ok && r.tmdb > 0;
       out.textContent = !r.ok ? `échec : ${r.error}` : !r.items ? "répond, mais aucun résultat dans ces catégories"
         : r.tmdb ? `répond : ${num(r.tmdb)} résultats sur ${num(r.items)} avec un identifiant TMDB (${num(r.ms)} ms)`

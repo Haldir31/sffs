@@ -18,6 +18,7 @@ import (
 
 type indexerView struct {
 	usenetIndexerView
+	Kind          string `json:"kind"`
 	URL           string `json:"url"`
 	HasKey        bool   `json:"has_key"`
 	MovieCats     string `json:"movie_cats"`
@@ -46,7 +47,7 @@ func (s *usenetSvc) indexersView() indexersView {
 	}
 	out := indexersView{Enabled: true, PollMinutes: s.cfg.PollMinutes}
 	for _, ix := range s.indexers() {
-		out.Indexers = append(out.Indexers, indexerView{usenetIndexerView: stat[ix.Name], URL: shownURL(ix.URL), HasKey: ix.APIKey != "",
+		out.Indexers = append(out.Indexers, indexerView{usenetIndexerView: stat[ix.Name], Kind: ix.Kind, URL: ix.shownURL(), HasKey: ix.APIKey != "" || ix.rss(),
 			MovieCats: ix.MovieCats, TVCats: ix.TVCats, Page: ix.Page, DailyRequests: ix.DailyRequests, DailyGrabs: ix.DailyGrabs,
 			BackfillPages: ix.BackfillPages, MovieID: ix.MovieID, TVID: ix.TVID})
 	}
@@ -54,10 +55,15 @@ func (s *usenetSvc) indexersView() indexersView {
 }
 
 // shownURL : adresse sans ses paramètres, qui peuvent porter une clé (usenet.json écrit à la main).
-func shownURL(raw string) string {
+// D'un flux RSS, qui porte souvent sa clé jusque dans le chemin, seul le site est montré.
+func (ix usenetIndexer) shownURL() string {
+	raw := ix.URL
 	u, err := url.Parse(raw)
 	if err != nil {
 		return ""
+	}
+	if ix.rss() {
+		return u.Scheme + "://" + u.Host + "/…"
 	}
 	if u.User == nil && u.RawQuery == "" {
 		return raw
@@ -91,12 +97,28 @@ func (s *usenetSvc) checkIndexers(in []usenetIndexer) ([]usenetIndexer, error) {
 		}
 		seen[low] = true
 		prev, known := old[ix.Name]
-		if known && ix.URL == shownURL(prev.URL) {
+		if known && prev.Kind != ix.Kind {
+			return nil, fmt.Errorf("%s : le type ne change pas, ajouter un autre indexeur", ix.Name)
+		}
+		if known && ix.URL == prev.shownURL() {
 			ix.URL = prev.URL
 		}
 		u, err := url.Parse(ix.URL)
 		if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
 			return nil, fmt.Errorf("%s : adresse invalide (https://…/api attendu)", ix.Name)
+		}
+		if ix.DailyRequests < 1 || ix.DailyRequests > 100000 || ix.DailyGrabs < 1 || ix.DailyGrabs > 100000 {
+			return nil, fmt.Errorf("%s : limites par jour de 1 à 100000", ix.Name)
+		}
+		if ix.rss() {
+			if strings.Contains(ix.URL, "…") {
+				return nil, fmt.Errorf("%s : coller l'adresse complète du flux", ix.Name)
+			}
+			out = append(out, usenetIndexer{Name: ix.Name, Kind: kindRSS, URL: ix.URL, Page: 100, MovieID: "tmdbid", TVID: "tmdbid",
+				DailyRequests: ix.DailyRequests, DailyGrabs: ix.DailyGrabs, Disabled: ix.Disabled})
+			continue
+		} else if ix.Kind != "" {
+			return nil, fmt.Errorf("%s : type d'indexeur inconnu", ix.Name)
 		}
 		if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			if !known || ix.URL != prev.URL {
@@ -130,14 +152,23 @@ func (s *usenetSvc) checkIndexers(in []usenetIndexer) ([]usenetIndexer, error) {
 			return nil, fmt.Errorf("%s : au moins une catégorie, films ou séries", ix.Name)
 		case ix.Page < 1 || ix.Page > 5000:
 			return nil, fmt.Errorf("%s : de 1 à 5000 résultats par page", ix.Name)
-		case ix.DailyRequests < 1 || ix.DailyRequests > 100000 || ix.DailyGrabs < 1 || ix.DailyGrabs > 100000:
-			return nil, fmt.Errorf("%s : limites par jour de 1 à 100000", ix.Name)
 		case ix.BackfillPages < 0 || ix.BackfillPages > 1000:
 			return nil, fmt.Errorf("%s : rattrapage de 0 à 1000 pages par jour", ix.Name)
 		}
 		out = append(out, ix)
 	}
 	return out, nil
+}
+
+// checkFeeds : le flux d'un site dont l'indexeur est coupé doit l'être aussi.
+func checkFeeds(ixs []usenetIndexer) error {
+	off := cutSites(ixs)
+	for _, ix := range ixs {
+		if name := off[siteOf(ix.URL)]; ix.rss() && !ix.Disabled && name != "" {
+			return fmt.Errorf("%s est coupé : le flux %s du même site doit l'être aussi", name, ix.Name)
+		}
+	}
+	return nil
 }
 
 // catalogReload : relecture complète demandée hors du rythme habituel (reloadLoop).
@@ -160,6 +191,9 @@ func (s *usenetSvc) saveIndexers(in []usenetIndexer) error {
 	defer s.cfgMu.Unlock()
 	ixs, err := s.checkIndexers(in)
 	if err != nil {
+		return err
+	}
+	if err := checkFeeds(ixs); err != nil {
 		return err
 	}
 	old := s.indexers()
@@ -270,6 +304,12 @@ type indexerTest struct {
 	Error string `json:"error,omitempty"`
 	Items int    `json:"items"`
 	TMDB  int    `json:"tmdb"` // résultats portant un identifiant TMDB, les seuls utilisables
+	// Flux RSS : entrées NZB, torrents ignorés, liens vers un site coupé, titres essayés et reconnus.
+	NZB      int         `json:"nzb"`
+	Torrents int         `json:"torrents"`
+	Cut      int         `json:"cut"`
+	Tried    int         `json:"tried"`
+	Examples [][2]string `json:"examples,omitempty"`
 }
 
 // testIndexer : une vraie recherche avec les réglages du formulaire, comptée dans le budget du jour.
@@ -284,6 +324,12 @@ func (s *usenetSvc) testIndexer(ctx context.Context, in usenetIndexer) indexerTe
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	ix, t0 := ixs[0], time.Now()
+	if ix.rss() {
+		if name := cutSites(s.indexers())[siteOf(ix.URL)]; name != "" {
+			return indexerTest{Error: name + " est coupé : son site n'est pas interrogé"}
+		}
+		return s.testFeed(ctx, ix)
+	}
 	items, err := s.ask(ctx, ix, url.Values{"t": {"search"}, "cat": {firstNonEmpty(ix.MovieCats, ix.TVCats)}, "limit": {"20"}})
 	r := indexerTest{OK: err == nil, Ms: time.Since(t0).Milliseconds(), Items: len(items)}
 	if err != nil {

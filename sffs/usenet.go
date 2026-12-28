@@ -57,7 +57,8 @@ func isUsenet(v *version) bool { return strings.HasPrefix(v.infoHash, usenetPref
 
 type usenetIndexer struct {
 	Name          string `json:"name"`
-	URL           string `json:"url"` // point d'API Newznab (…/api)
+	Kind          string `json:"kind,omitempty"` // vide : Newznab ; rss : flux de NZB (usenet_rss.go)
+	URL           string `json:"url"`            // point d'API Newznab (…/api)
 	APIKey        string `json:"apikey"`
 	MovieCats     string `json:"movie_cats"`
 	TVCats        string `json:"tv_cats"`
@@ -143,10 +144,11 @@ type usenetState struct {
 	Refs     []*usenetRef          `json:"refs"`
 	Jobs     map[string]*usenetJob `json:"jobs"`
 	Dead     map[string]usenetDead `json:"dead"`
-	Budget   map[string]int        `json:"budget"`   // "AAAA-MM-JJ|indexeur|type" -> nombre
-	Cursor   map[string]int        `json:"cursor"`   // "indexeur|movie" -> décalage du rattrapage
-	Searched map[string]time.Time  `json:"searched"` // titre ou texte -> dernière recherche
-	Head     map[string]time.Time  `json:"head"`     // "indexeur|films" -> date de la plus récente release vue
+	Budget   map[string]int        `json:"budget"`            // "AAAA-MM-JJ|indexeur|type" -> nombre
+	Cursor   map[string]int        `json:"cursor"`            // "indexeur|movie" -> décalage du rattrapage
+	Searched map[string]time.Time  `json:"searched"`          // titre ou texte -> dernière recherche
+	Head     map[string]time.Time  `json:"head"`              // "indexeur|films" -> date de la plus récente release vue
+	Matched  map[string]feedMatch  `json:"matched,omitempty"` // titres reconnus dans les flux RSS
 }
 
 type usenetSvc struct {
@@ -168,6 +170,7 @@ type usenetSvc struct {
 	cfgPath string           // usenet.json (serveurs modifiés depuis l'interface)
 	cfgMu   sync.Mutex       // écriture de usenet.json
 	ixMu    sync.RWMutex     // cfg.Indexers : liste remplacée d'un bloc, jamais modifiée sur place
+	tmdb    tmdbFinder       // tests ; vide : TMDB
 	pollNow chan struct{}    // veille demandée tout de suite (indexeur ajouté ou réactivé)
 	texts   chan string
 
@@ -187,9 +190,10 @@ type usenetEvent struct {
 }
 
 type usenetPoll struct {
-	At    time.Time `json:"at"`
-	Fresh int       `json:"fresh"`
-	Error string    `json:"error,omitempty"`
+	At      time.Time `json:"at"`
+	Fresh   int       `json:"fresh"`
+	Unknown int       `json:"unknown,omitempty"` // flux RSS : titres non reconnus
+	Error   string    `json:"error,omitempty"`
 }
 
 func (s *usenetSvc) note(list *[]usenetEvent, e usenetEvent) {
@@ -407,6 +411,11 @@ func (s *usenetSvc) pruneLocked() {
 			delete(s.st.Searched, k)
 		}
 	}
+	for k, m := range s.st.Matched {
+		if !m.fresh() {
+			delete(s.st.Matched, k)
+		}
+	}
 	limit := time.Now().AddDate(0, 0, -s.cfg.RetentionDays)
 	over := len(s.refs) - s.cfg.MaxRefs
 	if over <= 0 {
@@ -498,6 +507,9 @@ func (s *usenetSvc) roomForQueue() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, ix := range s.activeIndexers() {
+		if ix.rss() {
+			continue // jamais cherché
+		}
 		if s.st.Budget[day+ix.Name+"|req"]*2 >= ix.DailyRequests {
 			return false
 		}
@@ -679,6 +691,7 @@ type nzbItem struct {
 	Enclosure   struct {
 		URL    string `xml:"url,attr"`
 		Length int64  `xml:"length,attr"`
+		Type   string `xml:"type,attr"`
 	} `xml:"enclosure"`
 	Attrs []nzbAttr `xml:"attr"`
 }
@@ -886,6 +899,10 @@ func (s *usenetSvc) pollLoop() {
 	defer tick.Stop()
 	for {
 		for _, ix := range s.activeIndexers() {
+			if ix.rss() {
+				s.pollFeed(ix)
+				continue
+			}
 			for _, series := range []bool{false, true} {
 				cats := ix.MovieCats
 				if series {
@@ -1069,6 +1086,9 @@ func (s *usenetSvc) searchTitleWithin(k gateKey, within time.Duration) int {
 	defer cancel()
 	total := 0
 	for _, ix := range s.activeIndexers() {
+		if ix.rss() {
+			continue
+		}
 		cats, param, t := ix.MovieCats, ix.MovieID, "movie"
 		if k.series {
 			cats, param, t = ix.TVCats, ix.TVID, "tvsearch"
@@ -1151,6 +1171,9 @@ func (s *usenetSvc) searchFree(q string) {
 	var order []gateKey
 	seen := map[gateKey]bool{}
 	for _, ix := range s.activeIndexers() {
+		if ix.rss() {
+			continue
+		}
 		cats := strings.Trim(ix.MovieCats+","+ix.TVCats, ",")
 		items, err := s.query(ctx, ix, url.Values{"t": {"search"}, "q": {q}, "cat": {cats}, "limit": {"100"}})
 		if err != nil {

@@ -26,7 +26,7 @@ func ixSvc(t *testing.T, ixs ...usenetIndexer) *usenetSvc {
 	s := offSvc(t, ixs...)
 	defaults(&s.cfg)
 	s.polls, s.pollNow = map[string]usenetPoll{}, make(chan struct{}, 1)
-	s.st.Cursor, s.st.Head = map[string]int{}, nil
+	s.st.Cursor, s.st.Head, s.st.Searched = map[string]int{}, nil, map[string]time.Time{}
 	s.cfgPath = filepath.Join(t.TempDir(), "usenet.json")
 	b, _ := json.Marshal(map[string]any{"indexers": ixs, "providers": []any{map[string]any{"name": "P", "pass": "motdepasse"}}, "inconnu": 7})
 	os.WriteFile(s.cfgPath, b, 0o600)

@@ -289,17 +289,18 @@
         <article class="card wide" id="ix-form-card" hidden>
           <h2 id="ix-form-title">Indexeur</h2>
           <form id="ix-form" class="srv-form" autocomplete="off">
+            <label>Type<select name="kind"><option value="">Newznab (API)</option><option value="rss">Flux RSS de NZB</option></select></label>
             <label>Nom<input name="name" required maxlength="40"></label>
-            <label>Adresse de l'API<input name="url" required placeholder="https://exemple.com/api"></label>
-            <label>Clé d'API<input name="apikey" type="password" autocomplete="new-password"></label>
-            <label>Catégories films<input name="movie_cats" placeholder="2000"></label>
-            <label>Catégories séries<input name="tv_cats" placeholder="5000"></label>
+            <label><span id="ix-url-label">Adresse de l'API</span><input name="url" required autocomplete="off"></label>
+            <label data-newznab>Clé d'API<input name="apikey" type="password" autocomplete="new-password"></label>
+            <label data-newznab>Catégories films<input name="movie_cats" placeholder="2000"></label>
+            <label data-newznab>Catégories séries<input name="tv_cats" placeholder="5000"></label>
             <label>Requêtes par jour<input name="daily_requests" type="number" min="1" max="100000" required></label>
             <label>NZB par jour<input name="daily_grabs" type="number" min="1" max="100000" required></label>
-            <label>Résultats par page<input name="page" type="number" min="1" max="5000" required></label>
-            <label>Pages anciennes par jour<input name="backfill_pages" type="number" min="0" max="1000" required></label>
-            <label>Recherche des films par<select name="movie_id"><option value="tmdbid">TMDB</option><option value="imdbid">IMDb</option></select></label>
-            <label>Recherche des séries par<select name="tv_id"><option value="tmdbid">TMDB</option><option value="imdbid">IMDb</option></select></label>
+            <label data-newznab>Résultats par page<input name="page" type="number" min="1" max="5000" required></label>
+            <label data-newznab>Pages anciennes par jour<input name="backfill_pages" type="number" min="0" max="1000" required></label>
+            <label data-newznab>Recherche des films par<select name="movie_id"><option value="tmdbid">TMDB</option><option value="imdbid">IMDb</option></select></label>
+            <label data-newznab>Recherche des séries par<select name="tv_id"><option value="tmdbid">TMDB</option><option value="imdbid">IMDb</option></select></label>
             <label class="check"><input name="disabled" type="checkbox"> Coupé</label>
             <div class="form-actions">
               <button type="submit" class="primary">Enregistrer</button>
@@ -308,6 +309,8 @@
               <span class="small" id="ix-test-result" role="status"></span>
             </div>
           </form>
+          <p class="muted small" id="ix-rss-help" hidden>Le flux est lu à chaque veille, jamais cherché. Seuls les NZB comptent : torrents et magnets sont ignorés. Sans identifiant TMDB, le titre est reconnu par le nom de la release ; un titre douteux est écarté. L'adresse contient souvent ta clé : elle n'est jamais réaffichée.</p>
+          <div class="table-wrap"><table id="ix-examples" hidden><thead><tr><th>Release du flux</th><th>Titre reconnu</th></tr></thead><tbody></tbody></table></div>
         </article>
 
         <article class="card wide">
