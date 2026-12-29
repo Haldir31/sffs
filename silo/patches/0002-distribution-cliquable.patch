@@ -1,0 +1,1357 @@
+From 56ea93e7a9b598aa5736885afbf6eb77d0c1b861 Mon Sep 17 00:00:00 2001
+From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 16:42:16 +0100
+Subject: [PATCH] =?UTF-8?q?sffs=20:=20distribution=20cliquable=20pour=20un?=
+ =?UTF-8?q?=20titre=20absent=20de=20la=20biblioth=C3=A8que?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+TMDB donnait déjà l'identifiant de chaque acteur, mais Silo ne le transmettait
+pas. Un portrait ouvre maintenant la page de la personne si la bibliothèque la
+connaît, sinon sa fiche TMDB avec sa filmographie complète.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QiNjzAJfx5shjnHeiyrkWj
+---
+ contracts/api/v2/openapi.json                 | 252 ++++++++++++++++++
+ internal/api/handlers/sffs_person.go          |  25 ++
+ internal/api/testdata/media_routes.txt        |   2 +
+ internal/apiv2/document.go                    |   1 +
+ internal/apiv2/requests.go                    |   3 +-
+ internal/apiv2/sffs_person.go                 |  78 ++++++
+ internal/catalog/sffs_person.go               |  30 +++
+ internal/metadata/tmdb/client.go              |   2 +
+ internal/metadata/tmdb/client_test.go         |  10 +-
+ internal/metadata/tmdb/person.go              |  53 ++++
+ internal/metadata/tmdb/person_test.go         |  28 ++
+ internal/metadata/tmdb/types.go               |   1 +
+ internal/requests/service.go                  |   1 +
+ internal/requests/sffs_person.go              |  39 +++
+ internal/requests/types.go                    |   1 +
+ web/src/App.tsx                               |  10 +
+ web/src/api/types.ts                          |   1 +
+ web/src/api/v2/operations.ts                  |   1 +
+ web/src/api/v2/requests.ts                    |  13 +
+ web/src/api/v2/schema.ts                      | 175 ++++++++++++
+ web/src/components/CastCarousel.tsx           |  12 +-
+ web/src/hooks/queries/sffsFilmography.ts      |  16 +-
+ .../pages/ItemDetail/ExternalTitleContent.tsx |   1 +
+ web/src/pages/catalogSearchParams.ts          |   5 +
+ web/src/pages/sffs/SffsPerson.test.tsx        |  68 +++++
+ web/src/pages/sffs/SffsPerson.tsx             | 131 +++++++++
+ 26 files changed, 950 insertions(+), 9 deletions(-)
+ create mode 100644 internal/api/handlers/sffs_person.go
+ create mode 100644 internal/apiv2/sffs_person.go
+ create mode 100644 internal/catalog/sffs_person.go
+ create mode 100644 internal/metadata/tmdb/person.go
+ create mode 100644 internal/metadata/tmdb/person_test.go
+ create mode 100644 internal/requests/sffs_person.go
+ create mode 100644 web/src/pages/sffs/SffsPerson.test.tsx
+ create mode 100644 web/src/pages/sffs/SffsPerson.tsx
+
+diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
+index 977788ebf9ff507e9afbe40cd16b5679b5794d1b..1ebda65493c7a8b4b51d65d650c7215c2bbb0355 100644
+--- a/contracts/api/v2/openapi.json
++++ b/contracts/api/v2/openapi.json
+@@ -73243,6 +73243,14 @@
+           "profile_path": {
+             "description": "TMDB image path",
+             "type": "string"
++          },
++          "tmdb_id": {
++            "description": "TMDB person identifier (external, not a Silo ID)",
++            "examples": [
++              1158
++            ],
++            "format": "int64",
++            "type": "integer"
+           }
+         },
+         "required": [
+@@ -76508,6 +76516,62 @@
+         ],
+         "type": "object"
+       },
++      "SffsPerson": {
++        "additionalProperties": false,
++        "properties": {
++          "bio": {
++            "description": "In English when TMDB has no translation",
++            "type": "string"
++          },
++          "birth_date": {
++            "description": "Calendar date, YYYY-MM-DD",
++            "examples": [
++              "1940-04-25"
++            ],
++            "format": "date",
++            "type": "string"
++          },
++          "birthplace": {
++            "type": "string"
++          },
++          "death_date": {
++            "description": "Calendar date, YYYY-MM-DD",
++            "format": "date",
++            "type": "string"
++          },
++          "name": {
++            "examples": [
++              "Al Pacino"
++            ],
++            "type": "string"
++          },
++          "person_id": {
++            "description": "The catalog person, when the viewer can see one with this TMDB identifier",
++            "examples": [
++              "7"
++            ],
++            "minLength": 1,
++            "type": "string"
++          },
++          "profile_path": {
++            "description": "TMDB image path",
++            "type": "string"
++          },
++          "tmdb_id": {
++            "description": "TMDB person identifier (external, not a Silo ID)",
++            "examples": [
++              1158
++            ],
++            "format": "int64",
++            "type": "integer"
++          }
++        },
++        "required": [
++          "tmdb_id",
++          "name"
++        ],
++        "type": "object"
++      },
+       "SffsRemoteProfile": {
+         "additionalProperties": false,
+         "properties": {
+@@ -321274,6 +321338,194 @@
+         "x-silo-service-backed": true
+       }
+     },
++    "/api/v2/sffs/people/{tmdb_id}": {
++      "get": {
++        "operationId": "getSffsPerson",
++        "parameters": [
++          {
++            "description": "The household profile acting for this request; it must belong to the authenticated account.",
++            "in": "header",
++            "name": "X-Profile-Id",
++            "required": true,
++            "schema": {
++              "examples": [
++                "1"
++              ],
++              "type": "string"
++            }
++          },
++          {
++            "description": "Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked",
++            "in": "header",
++            "name": "X-Profile-Token",
++            "schema": {
++              "examples": [
++                "pvt_5f3a9c1e7b2d4e8fa0c6"
++              ],
++              "type": "string"
++            }
++          },
++          {
++            "description": "TMDB person identifier (external, not a Silo ID)",
++            "in": "path",
++            "name": "tmdb_id",
++            "required": true,
++            "schema": {
++              "description": "TMDB person identifier (external, not a Silo ID)",
++              "examples": [
++                56365
++              ],
++              "format": "int64",
++              "minimum": 1,
++              "type": "integer"
++            }
++          },
++          {
++            "description": "BCP 47 language of the titles, as TMDB takes it: ISO 639-1 with an optional ISO 3166-1 country; English when absent",
++            "explode": false,
++            "in": "query",
++            "name": "language",
++            "schema": {
++              "description": "BCP 47 language of the titles, as TMDB takes it: ISO 639-1 with an optional ISO 3166-1 country; English when absent",
++              "examples": [
++                "fr"
++              ],
++              "pattern": "^([a-z]{2}(-[A-Z]{2})?)?$",
++              "type": "string"
++            }
++          }
++        ],
++        "responses": {
++          "200": {
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/SffsPerson"
++                }
++              }
++            },
++            "description": "OK"
++          },
++          "400": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Bad Request"
++          },
++          "401": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Unauthorized"
++          },
++          "403": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Forbidden"
++          },
++          "404": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Not Found"
++          },
++          "406": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Not Acceptable"
++          },
++          "409": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Conflict"
++          },
++          "422": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Unprocessable Entity"
++          },
++          "429": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Too Many Requests"
++          },
++          "500": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Internal Server Error"
++          },
++          "503": {
++            "content": {
++              "application/problem+json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Problem"
++                }
++              }
++            },
++            "description": "Service Unavailable"
++          }
++        },
++        "security": [
++          {
++            "bearerAuth": []
++          }
++        ],
++        "summary": "A person from TMDB, with the matching catalog person when there is one.",
++        "tags": [
++          "requests"
++        ],
++        "x-silo-class": "profile_scoped",
++        "x-silo-origin-decisions": {
++          "granted_app": {
++            "verdict": "allowed",
++            "reason": "finding, requesting and tracking titles under the profile's request rules"
++          }
++        },
++        "x-silo-service-backed": true
++      }
++    },
+     "/api/v2/sffs/people/{tmdb_id}/filmography": {
+       "get": {
+         "operationId": "getSffsPersonFilmography",
+diff --git a/internal/api/handlers/sffs_person.go b/internal/api/handlers/sffs_person.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..eadf0a208f90398458bee80e36296fa82e43f349
+--- /dev/null
++++ b/internal/api/handlers/sffs_person.go
+@@ -0,0 +1,25 @@
++package handlers
++
++import (
++	"context"
++	"log/slog"
++
++	"github.com/Silo-Server/silo-server/internal/catalog"
++)
++
++// PersonIDByTMDB (sffs) donne la personne de la bibliothèque visible par le
++// profil pour un identifiant TMDB, 0 s'il n'y en a pas.
++func (h *PeopleHandler) PersonIDByTMDB(ctx context.Context, tmdbID string, filter catalog.AccessFilter) int64 {
++	repo, ok := h.personRepo.(interface {
++		VisibleIDByTMDB(ctx context.Context, tmdbID string, filter catalog.AccessFilter) (int64, error)
++	})
++	if !ok {
++		return 0
++	}
++	id, err := repo.VisibleIDByTMDB(ctx, tmdbID, filter)
++	if err != nil {
++		// La fiche TMDB s'affiche quand même.
++		slog.WarnContext(ctx, "people: tmdb lookup failed", "component", "api", "tmdb_id", tmdbID, "error", err)
++	}
++	return id
++}
+diff --git a/internal/api/testdata/media_routes.txt b/internal/api/testdata/media_routes.txt
+index 514924bdb8aa985f07567e4161a3634e4d8b8370..bfc414cbad54a63ff4c1d7e342a31bf0e190f10c 100644
+--- a/internal/api/testdata/media_routes.txt
++++ b/internal/api/testdata/media_routes.txt
+@@ -1296,6 +1296,7 @@ GET /api/v2/sffs/linked-servers/titles/{type}/{tmdb_id}	non-media
+ DELETE /api/v2/sffs/linked-servers/{id}	non-media
+ PATCH /api/v2/sffs/linked-servers/{id}	non-media
+ GET /api/v2/sffs/linked-servers/{id}/profiles	non-media
++GET /api/v2/sffs/people/{tmdb_id}	non-media
+ GET /api/v2/sffs/people/{tmdb_id}/filmography	non-media
+ GET /api/v2/sffs/soundtrack	non-media
+ GET /api/v2/sffs/soundtrack/stream/{deezer_id}	non-media
+@@ -2739,6 +2740,7 @@ GET /api/v2/sffs/linked-servers/titles/{type}/{tmdb_id}	non-media
+ DELETE /api/v2/sffs/linked-servers/{id}	non-media
+ PATCH /api/v2/sffs/linked-servers/{id}	non-media
+ GET /api/v2/sffs/linked-servers/{id}/profiles	non-media
++GET /api/v2/sffs/people/{tmdb_id}	non-media
+ GET /api/v2/sffs/people/{tmdb_id}/filmography	non-media
+ GET /api/v2/sffs/soundtrack	non-media
+ GET /api/v2/sffs/soundtrack/stream/{deezer_id}	non-media
+diff --git a/internal/apiv2/document.go b/internal/apiv2/document.go
+index 1b7d6ed5b4d12f28e7a19cc70b5f64bee6da927e..d97f70141a21d22b4e8da414efe9acfdccfe0ef6 100644
+--- a/internal/apiv2/document.go
++++ b/internal/apiv2/document.go
+@@ -668,6 +668,7 @@ func registerAll(reg *Registry) {
+ 	registerSffsSoundtrack(reg)    // sffs : bande originale (sffs_soundtrack.go)
+ 	registerSffsDeezer(reg)        // sffs : catalogue Deezer de Silo Music (sffs_deezer.go)
+ 	registerSffsFilmography(reg)   // sffs : filmographie complète d'une personne (sffs_filmography.go)
++	registerSffsPerson(reg)        // sffs : une personne par son identifiant TMDB (sffs_person.go)
+ 	registerSffsLinkedServers(reg) // sffs : recherche sur d'autres serveurs Silo (sffs_linked_servers.go)
+ 	registerAdminSections(reg)
+ 	registerAdminPolicy(reg)
+diff --git a/internal/apiv2/requests.go b/internal/apiv2/requests.go
+index 4ba44f9abb7c34f6ba56f4e2144edd7932b9dd96..735a4ae4e65c1d2b0152510800393633ffd266c9 100644
+--- a/internal/apiv2/requests.go
++++ b/internal/apiv2/requests.go
+@@ -67,6 +67,7 @@ type RequestMediaResult struct {
+ 
+ // RequestMediaCastMember is one cast credit on a detail document.
+ type RequestMediaCastMember struct {
++	TMDBID      int    `json:"tmdb_id,omitempty" doc:"TMDB person identifier (external, not a Silo ID)" example:"1158"`
+ 	Name        string `json:"name" example:"Al Pacino"`
+ 	Character   string `json:"character,omitempty" example:"Vincent Hanna"`
+ 	ProfilePath string `json:"profile_path,omitempty" doc:"TMDB image path"`
+@@ -1011,7 +1012,7 @@ func requestMediaPageOf(p *mediarequests.MediaPage) RequestMediaPage {
+ func requestMediaDetailOf(d *mediarequests.MediaDetail) RequestMediaDetail {
+ 	cast := make([]RequestMediaCastMember, 0, len(d.Cast))
+ 	for _, c := range d.Cast {
+-		cast = append(cast, RequestMediaCastMember{Name: c.Name, Character: c.Character, ProfilePath: c.ProfilePath, Order: c.Order})
++		cast = append(cast, RequestMediaCastMember{TMDBID: c.TMDBID, Name: c.Name, Character: c.Character, ProfilePath: c.ProfilePath, Order: c.Order})
+ 	}
+ 	return RequestMediaDetail{
+ 		MediaType: string(d.MediaType), TMDBID: d.TMDBID, IMDbID: d.IMDbID, TVDBID: d.TVDBID,
+diff --git a/internal/apiv2/sffs_person.go b/internal/apiv2/sffs_person.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..15a54ffaff72e9d7a4cd72aff340427d371cf47e
+--- /dev/null
++++ b/internal/apiv2/sffs_person.go
+@@ -0,0 +1,78 @@
++package apiv2
++
++// sffs : une personne connue par son seul identifiant TMDB, pour la
++// distribution d'un titre absent de la bibliothèque.
++
++import (
++	"context"
++	"net/http"
++	"strconv"
++
++	catalogpkg "github.com/Silo-Server/silo-server/internal/catalog"
++	"github.com/Silo-Server/silo-server/internal/metadata/tmdb"
++	mediarequests "github.com/Silo-Server/silo-server/internal/requests"
++)
++
++// SffsPerson is a person as TMDB describes them.
++type SffsPerson struct {
++	TMDBID      int    `json:"tmdb_id" doc:"TMDB person identifier (external, not a Silo ID)" example:"1158"`
++	PersonID    ID     `json:"person_id,omitempty" doc:"The catalog person, when the viewer can see one with this TMDB identifier" example:"7"`
++	Name        string `json:"name" example:"Al Pacino"`
++	Bio         string `json:"bio,omitempty" doc:"In English when TMDB has no translation"`
++	BirthDate   string `json:"birth_date,omitempty" format:"date" doc:"Calendar date, YYYY-MM-DD" example:"1940-04-25"`
++	DeathDate   string `json:"death_date,omitempty" format:"date" doc:"Calendar date, YYYY-MM-DD"`
++	Birthplace  string `json:"birthplace,omitempty"`
++	ProfilePath string `json:"profile_path,omitempty" doc:"TMDB image path"`
++}
++
++// SffsPersonOutput is the getSffsPerson response.
++type SffsPersonOutput struct {
++	Body SffsPerson
++}
++
++// sffsPersonSource is the person side of *requests.Service.
++type sffsPersonSource interface {
++	Person(ctx context.Context, viewer mediarequests.Viewer, personID int, language string) (*tmdb.Person, error)
++}
++
++// sffsPersonFinder is the TMDB lookup of *handlers.PeopleHandler.
++type sffsPersonFinder interface {
++	PersonIDByTMDB(ctx context.Context, tmdbID string, filter catalogpkg.AccessFilter) int64
++}
++
++func registerSffsPerson(reg *Registry) {
++	op := humaOp(http.MethodGet, Prefix+"/sffs/people/{tmdb_id}", "getSffsPerson", requestsTag,
++		"A person from TMDB, with the matching catalog person when there is one.")
++	op.Errors = []int{http.StatusNotFound, http.StatusConflict}
++	Register(reg, Operation{Operation: op, Class: ClassProfileScoped, ServiceBacked: true, Origins: grantedRequests}, reg.getSffsPerson)
++}
++
++func (reg *Registry) getSffsPerson(ctx context.Context, in *SffsFilmographyInput) (*SffsPersonOutput, error) {
++	svc, viewer, p := reg.requestViewer(ctx)
++	if p != nil {
++		return nil, p
++	}
++	source, ok := svc.(sffsPersonSource)
++	if !ok {
++		return nil, unavailable("requests")
++	}
++	person, err := source.Person(ctx, viewer, in.TMDBID, in.Language)
++	if err != nil {
++		return nil, requestProblem(err)
++	}
++	out := &SffsPersonOutput{Body: SffsPerson{
++		TMDBID: in.TMDBID, Name: person.Name, Bio: person.Biography,
++		BirthDate: calendarDate(person.Birthday), DeathDate: calendarDate(person.Deathday),
++		Birthplace: person.Birthplace, ProfilePath: person.ProfilePath,
++	}}
++	if finder, ok := reg.deps.People.(sffsPersonFinder); ok {
++		filter, p := reg.peopleAccessFilter(ctx)
++		if p != nil {
++			return nil, p
++		}
++		if id := finder.PersonIDByTMDB(ctx, strconv.Itoa(in.TMDBID), filter); id > 0 {
++			out.Body.PersonID = ID(strconv.FormatInt(id, 10))
++		}
++	}
++	return out, nil
++}
+diff --git a/internal/catalog/sffs_person.go b/internal/catalog/sffs_person.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..89ba5bbb5b9b1f936abd57f0e65de895f97622e5
+--- /dev/null
++++ b/internal/catalog/sffs_person.go
+@@ -0,0 +1,30 @@
++package catalog
++
++import (
++	"context"
++	"errors"
++	"fmt"
++
++	"github.com/jackc/pgx/v5"
++)
++
++// VisibleIDByTMDB (sffs) trouve la personne de la bibliothèque qui porte cet
++// identifiant TMDB, 0 si elle est inconnue ou cachée au profil (même règle que
++// GetVisible).
++func (r *PersonRepository) VisibleIDByTMDB(ctx context.Context, tmdbID string, filter AccessFilter) (int64, error) {
++	if tmdbID == "" {
++		return 0, nil
++	}
++	args := []any{tmdbID}
++	argIdx := 2
++	visible := personCreditVisibleSQL("people.id", nil, personCreditScope{}, filter, &args, &argIdx)
++	var id int64
++	err := r.pool.QueryRow(ctx, "SELECT id FROM people WHERE tmdb_id = $1 AND "+visible, args...).Scan(&id)
++	if errors.Is(err, pgx.ErrNoRows) {
++		return 0, nil
++	}
++	if err != nil {
++		return 0, fmt.Errorf("find person by tmdb id: %w", err)
++	}
++	return id, nil
++}
+diff --git a/internal/metadata/tmdb/client.go b/internal/metadata/tmdb/client.go
+index 0a40b2c21a42ca3c3c56e1da797dcba9834ef2ea..4c68cbb2efb79456fad0e12f4c386a091d24fab9 100644
+--- a/internal/metadata/tmdb/client.go
++++ b/internal/metadata/tmdb/client.go
+@@ -1375,6 +1375,7 @@ func normalizeCast(cast []castEntry) []MediaCastMember {
+ 			continue
+ 		}
+ 		out = append(out, MediaCastMember{
++			ID:          member.ID,
+ 			Name:        name,
+ 			Character:   strings.TrimSpace(member.Character),
+ 			ProfilePath: member.ProfilePath,
+@@ -1501,6 +1502,7 @@ func normalizeAggregateCast(cast []aggregateCastEntry) []MediaCastMember {
+ 			}
+ 		}
+ 		out = append(out, MediaCastMember{
++			ID:          member.ID,
+ 			Name:        strings.TrimSpace(member.Name),
+ 			Character:   character,
+ 			ProfilePath: member.ProfilePath,
+diff --git a/internal/metadata/tmdb/client_test.go b/internal/metadata/tmdb/client_test.go
+index 7b7c84e45e58c951048069e2f413ade5e20c8bc7..c05e708524e083ff80375004f1f08400e81c0b67 100644
+--- a/internal/metadata/tmdb/client_test.go
++++ b/internal/metadata/tmdb/client_test.go
+@@ -162,11 +162,11 @@ func TestGetSeriesCast(t *testing.T) {
+ 		t.Fatalf("long-run fixture is %d bytes, want more than %d", longRun.Len(), maxResponseBody)
+ 	}
+ 	want := []MediaCastMember{
+-		{Name: "Long Runner", Character: "Sam", ProfilePath: "/long.jpg", Order: 0},
+-		{Name: "Uncredited Role", Order: 1},
+-		{Name: "Tie Billed First", Character: "Lee", Order: 2},
+-		{Name: "Tie Billed Later", Character: "Pat", Order: 3},
+-		{Name: "Guest Star", Character: "Visitor", ProfilePath: "/guest.jpg", Order: 4},
++		{ID: 2, Name: "Long Runner", Character: "Sam", ProfilePath: "/long.jpg", Order: 0},
++		{ID: 3, Name: "Uncredited Role", Order: 1},
++		{ID: 5, Name: "Tie Billed First", Character: "Lee", Order: 2},
++		{ID: 4, Name: "Tie Billed Later", Character: "Pat", Order: 3},
++		{ID: 1, Name: "Guest Star", Character: "Visitor", ProfilePath: "/guest.jpg", Order: 4},
+ 	}
+ 
+ 	for _, tt := range []struct{ name, body string }{
+diff --git a/internal/metadata/tmdb/person.go b/internal/metadata/tmdb/person.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..19beed814c27836abd875f4375d97c5b80d3b546
+--- /dev/null
++++ b/internal/metadata/tmdb/person.go
+@@ -0,0 +1,53 @@
++package tmdb
++
++// sffs : fiche d'une personne absente de la bibliothèque.
++
++import (
++	"context"
++	"fmt"
++	"net/url"
++	"strconv"
++	"strings"
++)
++
++// Person est la fiche d'une personne sur TMDB.
++type Person struct {
++	Name        string `json:"name"`
++	Biography   string `json:"biography"`
++	Birthday    string `json:"birthday"`
++	Deathday    string `json:"deathday"`
++	Birthplace  string `json:"place_of_birth"`
++	ProfilePath string `json:"profile_path"`
++}
++
++// GetPerson lit la fiche d'une personne. language est une langue TMDB, vide
++// pour l'anglais ; une biographie non traduite est reprise en anglais.
++func (c *Client) GetPerson(ctx context.Context, personID int, language string) (*Person, error) {
++	if personID <= 0 {
++		return nil, fmt.Errorf("tmdb: person id must be > 0 (got %d)", personID)
++	}
++	base := "/person/" + strconv.Itoa(personID)
++	path := base
++	if language != "" {
++		path += "?language=" + url.QueryEscape(language)
++	}
++	value, err := c.sharedFetch(ctx, "person:"+path, func(ctx context.Context) (any, error) {
++		person := &Person{}
++		if err := c.doGet(ctx, path, person); err != nil {
++			return nil, err
++		}
++		if strings.TrimSpace(person.Biography) == "" && path != base {
++			// La fiche reste utile sans biographie : un échec ici est sans suite.
++			var english Person
++			if c.doGet(ctx, base, &english) == nil {
++				person.Biography = english.Biography
++			}
++		}
++		return person, nil
++	})
++	if err != nil {
++		return nil, err
++	}
++	person := *value.(*Person)
++	return &person, nil
++}
+diff --git a/internal/metadata/tmdb/person_test.go b/internal/metadata/tmdb/person_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..0130dde819bccf54dd9ec9a10ff9db87228d0eec
+--- /dev/null
++++ b/internal/metadata/tmdb/person_test.go
+@@ -0,0 +1,28 @@
++package tmdb
++
++import (
++	"context"
++	"net/http"
++	"testing"
++)
++
++func TestGetPersonFallsBackToEnglishBiography(t *testing.T) {
++	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path != "/person/7" {
++			t.Errorf("requête inattendue : %s", r.URL.Path)
++		}
++		if r.URL.Query().Get("language") == "fr" {
++			_, _ = w.Write([]byte(`{"name":"Ana","biography":"","birthday":"1980-01-02","deathday":null,"profile_path":"/a.jpg"}`))
++			return
++		}
++		_, _ = w.Write([]byte(`{"name":"Ana","biography":"English bio"}`))
++	})
++	got, err := c.GetPerson(context.Background(), 7, "fr")
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := Person{Name: "Ana", Biography: "English bio", Birthday: "1980-01-02", ProfilePath: "/a.jpg"}
++	if *got != want {
++		t.Fatalf("fiche = %+v, attendu %+v", *got, want)
++	}
++}
+diff --git a/internal/metadata/tmdb/types.go b/internal/metadata/tmdb/types.go
+index 399cd79e66edc39491987ebbfc502d048d292916..d92abaf2b758918c6043a7cc84e57f9eb2e31c76 100644
+--- a/internal/metadata/tmdb/types.go
++++ b/internal/metadata/tmdb/types.go
+@@ -289,6 +289,7 @@ type MediaDetail struct {
+ // MediaCastMember is a single cast member entry from a TMDB credits response,
+ // normalized for the request detail surface.
+ type MediaCastMember struct {
++	ID          int // sffs : personne TMDB, pour ouvrir sa page
+ 	Name        string
+ 	Character   string
+ 	ProfilePath string
+diff --git a/internal/requests/service.go b/internal/requests/service.go
+index 3e02b17edecbc93cfae098a757f10a4e8ea1d799..372c6fbd5cf1dd4af78cba235a73ed05ece871f7 100644
+--- a/internal/requests/service.go
++++ b/internal/requests/service.go
+@@ -770,6 +770,7 @@ func (s *Service) GetDetail(ctx context.Context, viewer Viewer, mediaType MediaT
+ 		detail.Cast = make([]MediaCastMember, 0, len(cast))
+ 		for _, member := range cast {
+ 			detail.Cast = append(detail.Cast, MediaCastMember{
++				TMDBID:      member.ID,
+ 				Name:        member.Name,
+ 				Character:   member.Character,
+ 				ProfilePath: member.ProfilePath,
+diff --git a/internal/requests/sffs_person.go b/internal/requests/sffs_person.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..1a739fd427bc691898bc3e23c2a88c1ac8db4924
+--- /dev/null
++++ b/internal/requests/sffs_person.go
+@@ -0,0 +1,39 @@
++package requests
++
++// sffs : fiche TMDB d'une personne absente de la bibliothèque.
++
++import (
++	"context"
++	"errors"
++	"fmt"
++
++	"github.com/Silo-Server/silo-server/internal/metadata/tmdb"
++)
++
++// TMDBPersonClient lit la fiche d'une personne. Détecté par assertion de type
++// sur le client TMDB du service, comme TMDBExternalIDClient.
++type TMDBPersonClient interface {
++	GetPerson(ctx context.Context, personID int, language string) (*tmdb.Person, error)
++}
++
++// Person lit la fiche TMDB d'une personne, aux mêmes conditions que Filmography.
++func (s *Service) Person(ctx context.Context, viewer Viewer, personID int, language string) (*tmdb.Person, error) {
++	if s == nil || s.store == nil || s.tmdb == nil {
++		return nil, fmt.Errorf("request service is not configured")
++	}
++	client, ok := s.tmdb.(TMDBPersonClient)
++	if !ok {
++		return nil, fmt.Errorf("request service has no person source")
++	}
++	if err := s.ensureDiscoveryAllowed(withPolicyCache(ctx), viewer); err != nil {
++		return nil, err
++	}
++	if personID <= 0 {
++		return nil, fmt.Errorf("%w: tmdb id is required", ErrInvalidInput)
++	}
++	person, err := client.GetPerson(ctx, personID, language)
++	if errors.Is(err, tmdb.ErrNotFound) {
++		return nil, ErrNotFound
++	}
++	return person, err
++}
+diff --git a/internal/requests/types.go b/internal/requests/types.go
+index 036d7be14950fb30c44feb9a8b94d813c450ff1d..9f9d94c2041e7311466d6eaf933036298942ee77 100644
+--- a/internal/requests/types.go
++++ b/internal/requests/types.go
+@@ -475,6 +475,7 @@ type MediaPage struct {
+ }
+ 
+ type MediaCastMember struct {
++	TMDBID      int    `json:"tmdb_id,omitempty"`
+ 	Name        string `json:"name"`
+ 	Character   string `json:"character,omitempty"`
+ 	ProfilePath string `json:"profile_path,omitempty"`
+diff --git a/web/src/App.tsx b/web/src/App.tsx
+index a0bec331816a4e463051e579ed3fb2b9ae9e3e93..b8980ebae725f95988031b2ccead1ef167757af4 100644
+--- a/web/src/App.tsx
++++ b/web/src/App.tsx
+@@ -108,6 +108,7 @@ import { ITEM_CONTENT_IMPORTS, importItemDetail } from "@/pages/itemDetailRoute"
+ // below can pull the chunks before the user navigates. See HOT_ROUTE_CHUNKS.
+ const importLibraryPage = () => import("@/pages/LibraryPage");
+ const importPersonDetail = () => import("@/pages/PersonDetail");
++const importSffsPerson = () => import("@/pages/sffs/SffsPerson");
+ const importCollections = () => import("@/pages/Collections");
+ const importRecommendations = () => import("@/pages/Recommendations");
+ const importWatchRoute = () => import("@/pages/WatchRoute");
+@@ -131,6 +132,7 @@ const LibraryCollectionGroup = lazyWithExtraMessages(
+ const ItemDetail = lazyWithExtraMessages(importItemDetail);
+ const EbookReader = lazyWithExtraMessages(() => import("@/pages/EbookReader"));
+ const PersonDetail = lazyWithExtraMessages(importPersonDetail);
++const SffsPerson = lazyWithExtraMessages(importSffsPerson);
+ const BoxSetPage = lazyWithExtraMessages(() => import("@/pages/BoxSetPage"));
+ const MusicApp = lazyWithExtraMessages(() => import("@/pages/musicApp/MusicApp"));
+ const MusicArtist = lazyWithExtraMessages(() => import("@/pages/MusicArtist"));
+@@ -916,6 +918,14 @@ function AppRoutes() {
+                           <Route path="/browse" element={<LegacyBrowseRedirect />} />
+                           <Route path="/item/:id" element={<ItemDetail />} />
+                           <Route path="/person/:id" element={<PersonDetail />} />
++                          <Route
++                            path="/person/tmdb/:tmdbId"
++                            element={
++                              <RequireRequestsEnabled>
++                                <SffsPerson />
++                              </RequireRequestsEnabled>
++                            }
++                          />
+                           <Route path="/box-sets/:id" element={<BoxSetPage />} />
+                           <Route path="/music/artists/:id" element={<MusicArtist />} />
+                           <Route path="/music/playlists/:id" element={<MusicPlaylist />} />
+diff --git a/web/src/api/types.ts b/web/src/api/types.ts
+index a8caaef417dbab81e4dbcd5fb35b6ee4a6d9ca03..b24be2e784604b2eefb4858211be15452145016e 100644
+--- a/web/src/api/types.ts
++++ b/web/src/api/types.ts
+@@ -1874,6 +1874,7 @@ export interface RequestMediaPage {
+ }
+ 
+ export interface RequestMediaCastMember {
++  tmdb_id?: number;
+   name: string;
+   character?: string;
+   profile_path?: string;
+diff --git a/web/src/api/v2/operations.ts b/web/src/api/v2/operations.ts
+index f028c3f7047050f4ee8b6f048bfcc2440da668cc..c20998ef883484ebee4b9479cd58ba305c84b1f6 100644
+--- a/web/src/api/v2/operations.ts
++++ b/web/src/api/v2/operations.ts
+@@ -754,6 +754,7 @@ export const v2Operations = {
+   "GET /api/v2/sffs/linked-servers/search": "searchSffsLinkedServers",
+   "GET /api/v2/sffs/linked-servers/titles/{type}/{tmdb_id}": "listSffsLinkedServerCopies",
+   "GET /api/v2/sffs/linked-servers/{id}/profiles": "listSffsLinkedServerProfiles",
++  "GET /api/v2/sffs/people/{tmdb_id}": "getSffsPerson",
+   "GET /api/v2/sffs/people/{tmdb_id}/filmography": "getSffsPersonFilmography",
+   "GET /api/v2/sffs/soundtrack": "getSffsSoundtrack",
+   "GET /api/v2/sffs/soundtrack/stream/{deezer_id}": "streamSffsSoundtrackTrack",
+diff --git a/web/src/api/v2/requests.ts b/web/src/api/v2/requests.ts
+index b36b43c154403e277a9bd20bfa4a43d1a211ccb8..9f3012f372fbacb61bce2af1e4db161000356ee6 100644
+--- a/web/src/api/v2/requests.ts
++++ b/web/src/api/v2/requests.ts
+@@ -145,6 +145,19 @@ export function getSffsFilmography(
+   }).then((f) => f.credits.map((c) => ({ ...c, media: mediaResultFromV2(c.media) })));
+ }
+ 
++/** sffs : fiche TMDB d'une personne, avec celle de la bibliothèque s'il y en a une. */
++export function getSffsPerson(
++  tmdbID: number,
++  language: string | undefined,
++  signal?: AbortSignal,
++): Promise<Schemas["SffsPerson"]> {
++  return v2("GET /api/v2/sffs/people/{tmdb_id}", {
++    path: { tmdb_id: tmdbID },
++    query: { language },
++    signal,
++  });
++}
++
+ export function getRequestMediaDetailV2(
+   mediaType: RequestMediaType,
+   tmdbID: number,
+diff --git a/web/src/api/v2/schema.ts b/web/src/api/v2/schema.ts
+index b494bb71073f1ffb3ffb56045f9f88115e76ca22..3b3801e6d4f1980120fa45409f3c5e4ade50e55c 100644
+--- a/web/src/api/v2/schema.ts
++++ b/web/src/api/v2/schema.ts
+@@ -16996,6 +16996,23 @@ export interface paths {
+     patch?: never;
+     trace?: never;
+   };
++  "/api/v2/sffs/people/{tmdb_id}": {
++    parameters: {
++      query?: never;
++      header?: never;
++      path?: never;
++      cookie?: never;
++    };
++    /** A person from TMDB, with the matching catalog person when there is one. */
++    get: operations["getSffsPerson"];
++    put?: never;
++    post?: never;
++    delete?: never;
++    options?: never;
++    head?: never;
++    patch?: never;
++    trace?: never;
++  };
+   "/api/v2/sffs/people/{tmdb_id}/filmography": {
+     parameters: {
+       query?: never;
+@@ -49587,6 +49604,12 @@ export interface components {
+       order: number;
+       /** @description TMDB image path */
+       profile_path?: string;
++      /**
++       * Format: int64
++       * @description TMDB person identifier (external, not a Silo ID)
++       * @example 1158
++       */
++      tmdb_id?: number;
+     };
+     RequestMediaDetail: {
+       /**
+@@ -51101,6 +51124,37 @@ export interface components {
+        */
+       status: "pending" | "approved" | "denied" | "expired";
+     };
++    SffsPerson: {
++      /** @description In English when TMDB has no translation */
++      bio?: string;
++      /**
++       * Format: date
++       * @description Calendar date, YYYY-MM-DD
++       * @example 1940-04-25
++       */
++      birth_date?: string;
++      birthplace?: string;
++      /**
++       * Format: date
++       * @description Calendar date, YYYY-MM-DD
++       */
++      death_date?: string;
++      /** @example Al Pacino */
++      name: string;
++      /**
++       * @description The catalog person, when the viewer can see one with this TMDB identifier
++       * @example 7
++       */
++      person_id?: string;
++      /** @description TMDB image path */
++      profile_path?: string;
++      /**
++       * Format: int64
++       * @description TMDB person identifier (external, not a Silo ID)
++       * @example 1158
++       */
++      tmdb_id: number;
++    };
+     SffsRemoteProfile: {
+       /** @example 1 */
+       id: string;
+@@ -206526,6 +206580,127 @@ export interface operations {
+       };
+     };
+   };
++  getSffsPerson: {
++    parameters: {
++      query?: {
++        /** @description BCP 47 language of the titles, as TMDB takes it: ISO 639-1 with an optional ISO 3166-1 country; English when absent */
++        language?: string;
++      };
++      header: {
++        /** @description The household profile acting for this request; it must belong to the authenticated account. */
++        "X-Profile-Id": string;
++        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
++        "X-Profile-Token"?: string;
++      };
++      path: {
++        /** @description TMDB person identifier (external, not a Silo ID) */
++        tmdb_id: number;
++      };
++      cookie?: never;
++    };
++    requestBody?: never;
++    responses: {
++      /** @description OK */
++      200: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/json": components["schemas"]["SffsPerson"];
++        };
++      };
++      /** @description Bad Request */
++      400: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Unauthorized */
++      401: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Forbidden */
++      403: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Not Found */
++      404: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Not Acceptable */
++      406: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Conflict */
++      409: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Unprocessable Entity */
++      422: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Too Many Requests */
++      429: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Internal Server Error */
++      500: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++      /** @description Service Unavailable */
++      503: {
++        headers: {
++          [name: string]: unknown;
++        };
++        content: {
++          "application/problem+json": components["schemas"]["Problem"];
++        };
++      };
++    };
++  };
+   getSffsPersonFilmography: {
+     parameters: {
+       query?: {
+diff --git a/web/src/components/CastCarousel.tsx b/web/src/components/CastCarousel.tsx
+index 1671c0f37f6e082e5c5af361a7841f1ed56ec9ce..89774842b5f050dd76403388277fd01c5815d74a 100644
+--- a/web/src/components/CastCarousel.tsx
++++ b/web/src/components/CastCarousel.tsx
+@@ -6,7 +6,7 @@ import { CREW_ROLE_CAPTION, type CrewGroup } from "@/components/castCrewGroups";
+ import { useT } from "@/i18n";
+ import { usePrefetchPeople } from "@/hooks/queries/people";
+ import { useCarouselEmbla } from "@/hooks/useCarouselEmbla";
+-import { buildPersonCatalogHref } from "@/pages/catalogSearchParams";
++import { buildPersonCatalogHref, buildTMDBPersonHref } from "@/pages/catalogSearchParams";
+ import { getInitials } from "@/lib/text";
+ import { cn } from "@/lib/utils";
+ 
+@@ -33,6 +33,8 @@ interface CreditCardData {
+   name: string;
+   subtitle: string;
+   personId: string;
++  /** sffs : personne TMDB, quand la bibliothèque ne la connaît pas. */
++  tmdbId?: string;
+   photoUrl?: string;
+ }
+ 
+@@ -72,6 +74,7 @@ function CastCarousel({
+           name: member.name,
+           subtitle: t(CREW_ROLE_CAPTION[group.role]),
+           personId: member.person_id,
++          tmdbId: member.tmdb_id,
+           photoUrl: member.photo_url,
+         });
+         if (cards.length === group.max) break;
+@@ -88,6 +91,7 @@ function CastCarousel({
+           name: member.name,
+           subtitle: member.character,
+           personId: member.person_id,
++          tmdbId: member.tmdb_id,
+           photoUrl: member.photo_url,
+         })),
+       });
+@@ -187,7 +191,11 @@ function PrefetchCastPeople({ personIds }: { personIds: string[] }) {
+ }
+ 
+ function CastCard({ data: member }: { data: CreditCardData }) {
+-  const href = member.personId ? buildPersonCatalogHref(member.personId) : null;
++  const href = member.personId
++    ? buildPersonCatalogHref(member.personId)
++    : member.tmdbId
++      ? buildTMDBPersonHref(member.tmdbId)
++      : null;
+   const inner = (
+     <>
+       <div className="media-card-image mb-2.5 aspect-[2/3] overflow-hidden rounded-lg">
+diff --git a/web/src/hooks/queries/sffsFilmography.ts b/web/src/hooks/queries/sffsFilmography.ts
+index 61e2680300ae9c2a0cdcbd877820e43de01bdaf8..e1c98ff19531c964d4a447d2256c4d573085640d 100644
+--- a/web/src/hooks/queries/sffsFilmography.ts
++++ b/web/src/hooks/queries/sffsFilmography.ts
+@@ -1,5 +1,5 @@
+ import { useQuery } from "@tanstack/react-query";
+-import { getSffsFilmography } from "@/api/v2/requests";
++import { getSffsFilmography, getSffsPerson } from "@/api/v2/requests";
+ import { requestKeys } from "@/hooks/queries/keys";
+ import { useCanRequest } from "@/hooks/useCanRequest";
+ import { useCurrentProfile } from "@/hooks/useCurrentProfile";
+@@ -28,3 +28,17 @@ export function useSffsFilmography(tmdbID: string | undefined) {
+     retry: false,
+   });
+ }
++
++/** sffs : fiche d'une personne connue par son seul identifiant TMDB. */
++export function useSffsPerson(tmdbID: string | undefined) {
++  const { profile } = useCurrentProfile();
++  const language = tmdbLanguage(useAppLanguage());
++  const id = Number(tmdbID) || 0;
++  return useQuery({
++    queryKey: [...requestKeys.all, "person", profile?.id ?? "anon", id, language ?? ""],
++    queryFn: ({ signal }) => getSffsPerson(id, language, signal),
++    enabled: id > 0,
++    staleTime: 5 * 60 * 1000,
++    retry: false,
++  });
++}
+diff --git a/web/src/pages/ItemDetail/ExternalTitleContent.tsx b/web/src/pages/ItemDetail/ExternalTitleContent.tsx
+index ffa4a83625cb8c50811fd92e15fb3bb5a97964d7..944b311fc26317f73010a0cbf955b3e464291de2 100644
+--- a/web/src/pages/ItemDetail/ExternalTitleContent.tsx
++++ b/web/src/pages/ItemDetail/ExternalTitleContent.tsx
+@@ -163,6 +163,7 @@ function castFromTMDB(cast: RequestMediaCastMember[]): CastMember[] {
+     character: member.character ?? "",
+     order: member.order,
+     person_id: "",
++    tmdb_id: member.tmdb_id ? String(member.tmdb_id) : undefined,
+     photo_url: tmdbImageURL(member.profile_path, "w185") ?? undefined,
+   }));
+ }
+diff --git a/web/src/pages/catalogSearchParams.ts b/web/src/pages/catalogSearchParams.ts
+index 5a8264db1ec6592afdcb868d962331a00e2253e3..b49a78559b4cacdf8afeae0624c29c2d80baff33 100644
+--- a/web/src/pages/catalogSearchParams.ts
++++ b/web/src/pages/catalogSearchParams.ts
+@@ -304,6 +304,11 @@ export function buildPersonCatalogHref(personId: string): string {
+   return `/person/${encodeURIComponent(personId)}`;
+ }
+ 
++/** sffs : une personne connue par son seul identifiant TMDB (pages/sffs/SffsPerson). */
++export function buildTMDBPersonHref(tmdbId: string): string {
++  return `/person/tmdb/${encodeURIComponent(tmdbId)}`;
++}
++
+ /**
+  * The titles whose `field` (an exact-match rule field such as studio, network,
+  * or series) is `value`, limited to mediaType. With a library, the library's
+diff --git a/web/src/pages/sffs/SffsPerson.test.tsx b/web/src/pages/sffs/SffsPerson.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..61ff2934c6137e0d5807f1df3bd24c86e3125bac
+--- /dev/null
++++ b/web/src/pages/sffs/SffsPerson.test.tsx
+@@ -0,0 +1,68 @@
++import { render, screen } from "@testing-library/react";
++import { MemoryRouter, Route, Routes } from "react-router";
++import { beforeEach, describe, expect, it, vi } from "vitest";
++import CastCarousel from "@/components/CastCarousel";
++import SffsPerson from "./SffsPerson";
++
++const person = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
++const filmography = vi.hoisted(() => vi.fn(() => ({ data: [], isLoading: false })));
++
++vi.mock("@/hooks/queries/sffsFilmography", () => ({
++  useSffsPerson: () => ({ data: person.current, isLoading: false }),
++  useSffsFilmography: filmography,
++}));
++vi.mock("@/hooks/queries/sffsLinkedServers", () => ({
++  useServerPersonTitles: () => ({ data: undefined }),
++}));
++vi.mock("@/hooks/useCarouselEmbla", () => ({
++  useCarouselEmbla: () => ({ emblaRef: () => {}, canScrollPrev: false, canScrollNext: false }),
++}));
++vi.mock("@/components/PageBack", () => ({ default: () => null }));
++vi.mock("./SffsFilmography", () => ({ default: () => <div>filmographie</div> }));
++
++const open = () =>
++  render(
++    <MemoryRouter initialEntries={["/person/tmdb/42"]}>
++      <Routes>
++        <Route path="/person/tmdb/:tmdbId" element={<SffsPerson />} />
++        <Route path="/person/:id" element={<div>page de la bibliothèque</div>} />
++      </Routes>
++    </MemoryRouter>,
++  );
++
++describe("SffsPerson", () => {
++  beforeEach(() => filmography.mockClear());
++
++  it("mène à la page habituelle d'une personne de la bibliothèque", () => {
++    person.current = { tmdb_id: 42, name: "Ana", person_id: "7" };
++    open();
++    expect(screen.getByText("page de la bibliothèque")).toBeTruthy();
++    expect(filmography).toHaveBeenCalledWith(undefined);
++  });
++
++  it("montre la fiche TMDB et la filmographie d'une inconnue", () => {
++    person.current = { tmdb_id: 42, name: "Ana", bio: "Actrice", profile_path: "/a.jpg" };
++    open();
++    expect(screen.getByRole("heading", { name: "Ana" })).toBeTruthy();
++    expect(screen.getByText("Actrice")).toBeTruthy();
++    expect(screen.getByText("filmographie")).toBeTruthy();
++    expect(filmography).toHaveBeenCalledWith("42");
++  });
++
++  it("rend cliquable un portrait connu par son seul identifiant TMDB", () => {
++    render(
++      <MemoryRouter>
++        <CastCarousel
++          cast={[
++            { name: "Ana", character: "", order: 0, person_id: "", tmdb_id: "42" },
++            { name: "Léo", character: "", order: 1, person_id: "7", tmdb_id: "43" },
++            { name: "Max", character: "", order: 2, person_id: "" },
++          ]}
++        />
++      </MemoryRouter>,
++    );
++    expect(screen.getByRole("link", { name: /Ana/ }).getAttribute("href")).toBe("/person/tmdb/42");
++    expect(screen.getByRole("link", { name: /Léo/ }).getAttribute("href")).toBe("/person/7");
++    expect(screen.queryByRole("link", { name: /Max/ })).toBeNull();
++  });
++});
+diff --git a/web/src/pages/sffs/SffsPerson.tsx b/web/src/pages/sffs/SffsPerson.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..bfff159a65ac8b5da8a30d4b509d98775f140a2a
+--- /dev/null
++++ b/web/src/pages/sffs/SffsPerson.tsx
+@@ -0,0 +1,131 @@
++import { Navigate, useParams } from "react-router";
++import { isNotFoundProblem } from "@/api/v2/request";
++import PageBack from "@/components/PageBack";
++import PageUnavailable from "@/components/PageUnavailable";
++import { loadErrorDescription } from "@/components/loadErrorDescription";
++import { Skeleton } from "@/components/ui/skeleton";
++import { useSffsFilmography, useSffsPerson } from "@/hooks/queries/sffsFilmography";
++import { useServerPersonTitles } from "@/hooks/queries/sffsLinkedServers";
++import { useDocumentTitle } from "@/hooks/useDocumentTitle";
++import { useT } from "@/i18n";
++import { computeAge, formatBirthDate } from "@/lib/date";
++import { hasArabicScript } from "@/lib/direction";
++import { tmdbImageURL } from "@/lib/mediaRequests";
++import { getInitials } from "@/lib/text";
++import { buildPersonCatalogHref } from "@/pages/catalogSearchParams";
++import SffsFilmography from "@/pages/sffs/SffsFilmography";
++
++/**
++ * sffs : `/person/tmdb/:tmdbId`, une personne de la distribution d'un titre
++ * absent de la bibliothèque. Mène à sa page habituelle si la bibliothèque la
++ * connaît, sinon montre sa fiche TMDB et sa filmographie.
++ */
++export default function SffsPerson() {
++  const { tmdbId } = useParams<{ tmdbId: string }>();
++  const t = useT();
++  const query = useSffsPerson(tmdbId);
++  const person = query.data;
++  const known = !!person?.person_id;
++  const filmography = useSffsFilmography(person && !known ? tmdbId : undefined);
++  const servers = useServerPersonTitles(
++    person && !known ? { name: person.name, tmdb_id: tmdbId } : undefined,
++  );
++  useDocumentTitle(person?.name ?? t("web.person.fallbackTitle"));
++
++  if (person?.person_id) {
++    return <Navigate to={buildPersonCatalogHref(person.person_id)} replace />;
++  }
++  if (!person) {
++    if (query.isLoading) {
++      return (
++        <div className="page-shell pt-8 sm:pt-10">
++          <Skeleton className="aspect-[2/3] w-[140px] rounded-lg sm:w-[180px]" />
++        </div>
++      );
++    }
++    if (query.error && !isNotFoundProblem(query.error)) {
++      return (
++        <PageUnavailable
++          title={t("web.person.loadFailedTitle")}
++          description={loadErrorDescription(query.error, t("web.person.loadFailedBody"))}
++          onRetry={() => void query.refetch()}
++          retrying={query.isFetching}
++        />
++      );
++    }
++    return (
++      <PageUnavailable
++        title={t("web.person.unavailableTitle")}
++        description={t("web.person.unavailableBody")}
++      />
++    );
++  }
++
++  const photo = tmdbImageURL(person.profile_path, "h632");
++  const bio = person.bio?.trim();
++  return (
++    <div>
++      <section className="page-shell relative pt-8 pb-6 sm:pt-10 sm:pb-8">
++        <PageBack />
++        <div className="mt-10 flex flex-col gap-6 sm:mt-12 lg:flex-row lg:gap-8">
++          <div className="media-card-image aspect-[2/3] w-[140px] shrink-0 self-start overflow-hidden rounded-lg sm:w-[180px]">
++            {photo ? (
++              <img src={photo} alt={person.name} className="h-full w-full object-cover" />
++            ) : (
++              <div className="bg-surface text-muted-foreground flex h-full w-full items-center justify-center text-3xl font-semibold">
++                {getInitials(person.name)}
++              </div>
++            )}
++          </div>
++          <div className="min-w-0 flex-1 pt-1">
++            <h1
++              className="mb-3 text-2xl font-semibold tracking-tight sm:text-3xl"
++              data-cursive={hasArabicScript(person.name) || undefined}
++            >
++              {person.name}
++            </h1>
++            <div className="mb-4 flex flex-wrap items-center gap-2">
++              {person.birth_date ? (
++                <span className="metadata-badge">
++                  {t("web.person.born", { date: formatBirthDate(person.birth_date) })}
++                </span>
++              ) : null}
++              {person.birth_date && !person.death_date ? (
++                <span className="metadata-badge">
++                  {t("web.person.age", { age: computeAge(person.birth_date) })}
++                </span>
++              ) : null}
++              {person.birth_date && person.death_date ? (
++                <span className="metadata-badge">
++                  {t("web.person.died", {
++                    date: formatBirthDate(person.death_date),
++                    age: computeAge(person.birth_date, person.death_date),
++                  })}
++                </span>
++              ) : null}
++              {person.birthplace ? (
++                <span className="metadata-badge">{person.birthplace}</span>
++              ) : null}
++            </div>
++            {bio ? (
++              <p
++                dir="auto"
++                className="bidi-text text-muted-foreground max-w-2xl text-sm leading-relaxed whitespace-pre-line"
++              >
++                {bio}
++              </p>
++            ) : null}
++          </div>
++        </div>
++      </section>
++      <div className="border-border/10 mb-6 border-t" />
++      {filmography.isLoading ? (
++        <div className="page-shell">
++          <Skeleton className="h-64 w-full" />
++        </div>
++      ) : (
++        <SffsFilmography credits={filmography.data ?? []} servers={servers.data} />
++      )}
++    </div>
++  );
++}
