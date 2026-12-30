@@ -1,8 +1,8 @@
-From 56ea93e7a9b598aa5736885afbf6eb77d0c1b861 Mon Sep 17 00:00:00 2001
+From 926760aaab8706dcf0f30ab1a7d8a024ef569d6b Mon Sep 17 00:00:00 2001
 From: Haldir31 <53797644+Haldir31@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 16:42:16 +0100
-Subject: [PATCH] =?UTF-8?q?sffs=20:=20distribution=20cliquable=20pour=20un?=
- =?UTF-8?q?=20titre=20absent=20de=20la=20biblioth=C3=A8que?=
+Subject: [PATCH 2/2] =?UTF-8?q?sffs=20:=20distribution=20cliquable=20pour?=
+ =?UTF-8?q?=20un=20titre=20absent=20de=20la=20biblioth=C3=A8que?=
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -51,7 +51,7 @@ Claude-Session: https://claude.ai/code/session_01QiNjzAJfx5shjnHeiyrkWj
  create mode 100644 web/src/pages/sffs/SffsPerson.tsx
 
 diff --git a/contracts/api/v2/openapi.json b/contracts/api/v2/openapi.json
-index 977788ebf9ff507e9afbe40cd16b5679b5794d1b..1ebda65493c7a8b4b51d65d650c7215c2bbb0355 100644
+index f05c9b7a549b054a303e1ab3cb4bcb9596641562..cb61df3baed80f0335145f22c64c462f9290efc3 100644
 --- a/contracts/api/v2/openapi.json
 +++ b/contracts/api/v2/openapi.json
 @@ -73243,6 +73243,14 @@
@@ -132,7 +132,7 @@ index 977788ebf9ff507e9afbe40cd16b5679b5794d1b..1ebda65493c7a8b4b51d65d650c7215c
        "SffsRemoteProfile": {
          "additionalProperties": false,
          "properties": {
-@@ -321274,6 +321338,194 @@
+@@ -321286,6 +321350,194 @@
          "x-silo-service-backed": true
        }
      },
@@ -782,7 +782,7 @@ index a0bec331816a4e463051e579ed3fb2b9ae9e3e93..b8980ebae725f95988031b2ccead1ef1
                            <Route path="/music/artists/:id" element={<MusicArtist />} />
                            <Route path="/music/playlists/:id" element={<MusicPlaylist />} />
 diff --git a/web/src/api/types.ts b/web/src/api/types.ts
-index a8caaef417dbab81e4dbcd5fb35b6ee4a6d9ca03..b24be2e784604b2eefb4858211be15452145016e 100644
+index 214b67de8d3fa1e0cab8584916e99c221af3f874..06bb2fe95114c6932dc3555755a20910134d0b04 100644
 --- a/web/src/api/types.ts
 +++ b/web/src/api/types.ts
 @@ -1874,6 +1874,7 @@ export interface RequestMediaPage {
@@ -830,7 +830,7 @@ index b36b43c154403e277a9bd20bfa4a43d1a211ccb8..9f3012f372fbacb61bce2af1e4db1610
    mediaType: RequestMediaType,
    tmdbID: number,
 diff --git a/web/src/api/v2/schema.ts b/web/src/api/v2/schema.ts
-index b494bb71073f1ffb3ffb56045f9f88115e76ca22..3b3801e6d4f1980120fa45409f3c5e4ade50e55c 100644
+index aa19d41478200b273f77565d0856796966f5ac4f..2fde704829bbe741a1bae57b6689b077d596c1d9 100644
 --- a/web/src/api/v2/schema.ts
 +++ b/web/src/api/v2/schema.ts
 @@ -16996,6 +16996,23 @@ export interface paths {
@@ -908,7 +908,7 @@ index b494bb71073f1ffb3ffb56045f9f88115e76ca22..3b3801e6d4f1980120fa45409f3c5e4a
      SffsRemoteProfile: {
        /** @example 1 */
        id: string;
-@@ -206526,6 +206580,127 @@ export interface operations {
+@@ -206532,6 +206586,127 @@ export interface operations {
        };
      };
    };
